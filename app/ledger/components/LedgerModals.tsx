@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { supabase } from "../../../lib/supabase";
 
 export default function LedgerModals({
@@ -43,14 +43,12 @@ export default function LedgerModals({
     const latestSnap = snapshots[0];
     if (!latestSnap) return baseDist;
     
-    // 先拿最近一次的快照打底
     const detailObj = latestSnap.details || {};
     const order = detailObj._order || Object.keys(detailObj).filter((k: string) => k !== "start_balance" && k !== "_order" && k !== "_locked" && k !== "snapshotDate");
     order.forEach((k: string) => {
        if (detailObj[k] !== undefined) baseDist[k] = Number(detailObj[k]);
     });
 
-    // 再把快照日期之后的流水算进去
     const snapDate = detailObj?.snapshotDate || `${latestSnap.month}-01`;
     transactions?.forEach((t: any) => {
       if (t.trade_date > snapDate) {
@@ -61,9 +59,7 @@ export default function LedgerModals({
       }
     });
 
-    // 强制同步最新的真实理财数据
     baseDist["理财"] = realWealthAmount || 0;
-
     return baseDist;
   }, [snapshots, transactions, realWealthAmount]);
 
@@ -74,7 +70,12 @@ export default function LedgerModals({
       if (viewingItem) {
         setFormDate(viewingItem.trade_date || viewingItem.note_date);
         if (modalType === "deposit") {
-          setDepositType(viewingItem.type); setDepositAccount(viewingItem.account || "余额"); setDepositAmount(viewingItem.amount.toString()); setDepositNote(viewingItem.note || ""); setDepositCategory(viewingItem.category || "日常");
+          setDepositType(viewingItem.type); 
+          setDepositAccount(viewingItem.account || "余额"); 
+          // ★ 修复：编辑时强制取绝对值，防止负数导致显示混乱
+          setDepositAmount(Math.abs(Number(viewingItem.amount)).toString()); 
+          setDepositNote(viewingItem.note || ""); 
+          setDepositCategory(viewingItem.category || "日常");
         } else if (modalType === "social") {
           setSocialName(viewingItem.person); setSocialType(viewingItem.type); setSocialAmount(viewingItem.amount.toString()); setSocialReason(viewingItem.reason || "");
         } else if (modalType === "gift") {
@@ -84,6 +85,7 @@ export default function LedgerModals({
         }
       } else {
         setFormDate(new Date().toISOString().split("T")[0]);
+        setDepositType("转入");
         setDepositAmount(""); setDepositNote(""); setSocialAmount(""); setSocialName(""); setSocialReason("");
         setGiftAmount(""); setGiftName(""); setGiftDetails(""); setGiftOccasion("");
         setNoteContent(""); setNoteAmount(""); setNoteTarget("存款");
@@ -112,13 +114,9 @@ export default function LedgerModals({
 
       const currentDetails = validKeys.map((key: string) => {
         let amount = "";
-        
-        // 如果有当月历史记录，优先用历史的
         if (existing && existing.details[key] !== undefined) {
           amount = existing.details[key].toString();
-        } 
-        // 如果没有，说明是新增对账，自动计算实时金额填进去！
-        else if (currentDist[key] !== undefined) {
+        } else if (currentDist[key] !== undefined) {
           amount = Number(currentDist[key]).toFixed(2);
         }
 
@@ -130,7 +128,6 @@ export default function LedgerModals({
       });
       
       setSnapshotDetails(currentDetails);
-      // 默认月初为上一次的记录
       let prevEndBalance = "";
       const [y, m] = targetMonth.split("-").map(Number);
       const prevDate = new Date(y, m - 2, 1);
@@ -142,7 +139,6 @@ export default function LedgerModals({
     }
   }, [modalType, snapshotDate, snapshots, currentDist]);
 
-  // 处理拖拽排序
   const handleDragStart = (e: React.DragEvent, idx: number) => {
     setDragIdx(idx);
     e.dataTransfer.effectAllowed = 'move';
@@ -163,22 +159,31 @@ export default function LedgerModals({
   async function handleSave() {
     if (!userId) return;
     if (modalType === "deposit") {
-      const data = { user_id: userId, trade_date: formDate, type: depositType, amount: Number(depositAmount), note: depositNote, category: depositCategory, account: depositAccount };
+      // ★ 修复：存入数据库的金额永远取绝对值，纯粹靠 type 区分进出
+      const data = { 
+        user_id: userId, 
+        trade_date: formDate, 
+        type: depositType, 
+        amount: Math.abs(Number(depositAmount)), 
+        note: depositNote, 
+        category: depositCategory, 
+        account: depositAccount 
+      };
       if (viewingItem) await supabase.from("ledger_transactions").update(data).eq("id", viewingItem.id);
       else await supabase.from("ledger_transactions").insert(data);
     } 
     else if (modalType === "social") {
-      const data = { user_id: userId, trade_date: formDate, person: socialName, type: socialType, amount: Number(socialAmount), reason: socialReason, owner: subTab === "bin" ? "斌" : "贝" };
+      const data = { user_id: userId, trade_date: formDate, person: socialName, type: socialType, amount: Math.abs(Number(socialAmount)), reason: socialReason, owner: subTab === "bin" ? "斌" : "贝" };
       if (viewingItem) await supabase.from("ledger_social").update(data).eq("id", viewingItem.id);
       else await supabase.from("ledger_social").insert(data);
     } 
     else if (modalType === "gift") {
-      const data = { user_id: userId, trade_date: formDate, person: giftName, occasion: giftOccasion, amount: Number(giftAmount), details: giftDetails, owner: subTab === "bin" ? "斌" : "贝" };
+      const data = { user_id: userId, trade_date: formDate, person: giftName, occasion: giftOccasion, amount: Math.abs(Number(giftAmount)), details: giftDetails, owner: subTab === "bin" ? "斌" : "贝" };
       if (viewingItem) await supabase.from("ledger_gifts").update(data).eq("id", viewingItem.id);
       else await supabase.from("ledger_gifts").insert(data);
     }
     else if (modalType === "notes") {
-      const data = { user_id: userId, note_date: formDate, content: noteContent, amount: noteAmount ? Number(noteAmount) : null, target: noteTarget, status: "待整理" };
+      const data = { user_id: userId, note_date: formDate, content: noteContent, amount: noteAmount ? Math.abs(Number(noteAmount)) : null, target: noteTarget, status: "待整理" };
       if (viewingItem) await supabase.from("ledger_notes").update(data).eq("id", viewingItem.id);
       else await supabase.from("ledger_notes").insert(data);
     }
@@ -216,7 +221,7 @@ export default function LedgerModals({
 
   return (
     <>
-      {/* 日常弹窗 (省略中间代码，保持你原本的样式) */}
+      {/* 日常弹窗 */}
       {modalType && modalType !== "snapshot" && !viewingSocialPerson && (
         <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center sm:px-6">
           <div className="absolute inset-0 bg-black/40 backdrop-blur-sm animate-fade-in" onClick={() => setModalType(null)} />
@@ -238,11 +243,44 @@ export default function LedgerModals({
 
               {modalType === "deposit" && (
                 <>
+                  {/* ★ 新增：转进 / 转出 切换 UI */}
+                  {isEditing && (
+                    <div className="flex bg-slate-100 p-1 rounded-xl">
+                      <button 
+                        onClick={() => setDepositType("转入")} 
+                        className={`flex-1 py-2 text-[13px] font-bold rounded-lg transition-all ${depositType === "转入" ? "bg-white shadow-sm text-rose-500" : "text-slate-500"}`}
+                      >
+                        转进 (收入)
+                      </button>
+                      <button 
+                        onClick={() => setDepositType("转出")} 
+                        className={`flex-1 py-2 text-[13px] font-bold rounded-lg transition-all ${depositType === "转出" ? "bg-white shadow-sm text-emerald-500" : "text-slate-500"}`}
+                      >
+                        转出 (支出)
+                      </button>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-3">
-                    <div><label className="block text-[11px] text-slate-500 mb-1.5">金额（元）</label>{isEditing ? <input type="number" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} className="input-field w-full px-3 py-2.5 text-[15px] font-bold text-rose-500 rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className={`text-[18px] font-bold font-mono ${depositType === "转入" ? "text-rose-500" : "text-emerald-600"}`}>{depositType === "转入" ? "+" : "-"}{depositAmount}</div>}</div>
-                    <div><label className="block text-[11px] text-slate-500 mb-1.5">账户</label>{isEditing ? <input type="text" value={depositAccount} onChange={e => setDepositAccount(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className="text-[14px] text-slate-800">{depositAccount}</div>}</div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1.5">金额（元）</label>
+                      {isEditing ? (
+                        <input type="number" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} className={`input-field w-full px-3 py-2.5 text-[15px] font-bold rounded-xl border-none bg-slate-50 focus:bg-white ${depositType === "转入" ? "text-rose-500" : "text-emerald-600"}`} />
+                      ) : (
+                        <div className={`text-[18px] font-bold font-mono ${depositType === "转入" ? "text-rose-500" : "text-emerald-600"}`}>
+                          {depositType === "转入" ? "+" : "-"}{Math.abs(Number(depositAmount)).toFixed(2)}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1.5">账户</label>
+                      {isEditing ? <input type="text" value={depositAccount} onChange={e => setDepositAccount(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className="text-[14px] text-slate-800">{depositAccount}</div>}
+                    </div>
                   </div>
-                  <div><label className="block text-[11px] text-slate-500 mb-1.5">备注</label>{isEditing ? <input type="text" value={depositNote} onChange={e => setDepositNote(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className="text-[13px] text-slate-600 bg-slate-50/80 p-2.5 rounded-xl border border-slate-100">{depositNote || "无"}</div>}</div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1.5">备注</label>
+                    {isEditing ? <input type="text" value={depositNote} onChange={e => setDepositNote(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className="text-[13px] text-slate-600 bg-slate-50/80 p-2.5 rounded-xl border border-slate-100">{depositNote || "无"}</div>}
+                  </div>
                 </>
               )}
               
@@ -252,12 +290,18 @@ export default function LedgerModals({
                     <label className="block text-[11px] text-slate-500 mb-1.5">姓名</label>
                     {isEditing ? <input type="text" value={modalType === "social" ? socialName : giftName} onChange={e => modalType === "social" ? setSocialName(e.target.value) : setGiftName(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className="text-[14px] text-slate-800">{modalType === "social" ? socialName : giftName}</div>}
                   </div>
-                  <div><label className="block text-[11px] text-slate-500 mb-1.5">金额（元）</label>{isEditing ? <input type="number" value={modalType === "social" ? socialAmount : giftAmount} onChange={e => modalType === "social" ? setSocialAmount(e.target.value) : setGiftAmount(e.target.value)} className="input-field w-full px-3 py-2.5 text-[15px] font-bold text-rose-500 rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className={`text-[18px] font-bold font-mono ${modalType === "social" && socialType === "送" ? "text-emerald-600" : "text-rose-500"}`}>{modalType === "social" && socialType === "送" ? "-" : "+"}{modalType === "social" ? socialAmount : giftAmount}</div>}</div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1.5">金额（元）</label>
+                    {isEditing ? <input type="number" value={modalType === "social" ? socialAmount : giftAmount} onChange={e => modalType === "social" ? setSocialAmount(e.target.value) : setGiftAmount(e.target.value)} className="input-field w-full px-3 py-2.5 text-[15px] font-bold text-rose-500 rounded-xl border-none bg-slate-50 focus:bg-white" /> : <div className={`text-[18px] font-bold font-mono ${modalType === "social" && socialType === "送" ? "text-emerald-600" : "text-rose-500"}`}>{modalType === "social" && socialType === "送" ? "-" : "+"}{modalType === "social" ? socialAmount : giftAmount}</div>}
+                  </div>
                 </>
               )}
 
               {modalType === "notes" && (
-                <div><label className="block text-[11px] text-slate-500 mb-1.5">内容</label>{isEditing ? <textarea value={noteContent} onChange={e => setNoteContent(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white resize-none" rows={3} /> : <div className="text-[13px] text-slate-800 bg-slate-50/80 p-2.5 rounded-xl border border-slate-100 leading-relaxed">{noteContent}</div>}</div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1.5">内容</label>
+                  {isEditing ? <textarea value={noteContent} onChange={e => setNoteContent(e.target.value)} className="input-field w-full px-3 py-2.5 text-[13px] rounded-xl border-none bg-slate-50 focus:bg-white resize-none" rows={3} /> : <div className="text-[13px] text-slate-800 bg-slate-50/80 p-2.5 rounded-xl border border-slate-100 leading-relaxed">{noteContent}</div>}
+                </div>
               )}
             </div>
 

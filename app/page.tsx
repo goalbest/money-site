@@ -13,7 +13,6 @@ const AllView = dynamic(() => import("./components/AllView"), {
 const CalendarView = dynamic(() => import("./components/CalendarView"), { ssr: false });
 const AddModal = dynamic(() => import("./components/AddModal"), { ssr: false });
 
-// ★ 核心修复：把 CACHE_KEY 定义在组件外部，防止作用域报错
 const CACHE_KEY = "cache_home_data_v11";
 
 function daysAgoStr(n: number): string {
@@ -28,7 +27,6 @@ export default function HomePage() {
   const [mounted, setMounted] = useState(false);
   const touchStartRef = useRef<{ x: number, y: number } | null>(null);
 
-  // 从缓存初始化数据，实现秒开
   const [allHoldings, setAllHoldings] = useState<any[]>(() => {
     if (typeof window !== "undefined") {
       const cached = localStorage.getItem(CACHE_KEY);
@@ -81,7 +79,6 @@ export default function HomePage() {
   const [hideFab, setHideFab] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
 
-  // 静默拉取最新数据（不再强制展示全屏 loading）
   const fetchData = useCallback(async (userId: string, isManual = false) => {
     if (isManual) setRefreshing(true);
     try {
@@ -123,7 +120,6 @@ export default function HomePage() {
       setUpdatedAt(timeStr);
       setLoading(false); 
 
-      // 更新缓存
       localStorage.setItem(CACHE_KEY, JSON.stringify({
         allHoldings: hd || [],
         allProducts: prods || [],
@@ -166,7 +162,6 @@ export default function HomePage() {
     if (typeof window !== "undefined") window.history.replaceState(null, "", v === "all" ? "/" : `/?view=${v}`);
   }
 
-  // ★ 核心修复：处理日历页的触摸滑动
   const handleCalendarTouchStart = (e: React.TouchEvent) => {
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
@@ -179,7 +174,6 @@ export default function HomePage() {
     const dy = touchStartRef.current.y - endY;
     touchStartRef.current = null;
 
-    // 向右滑动（dx < 0），且横向滑动幅度大于纵向
     if (dx < -50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       switchView("all");
     }
@@ -204,7 +198,6 @@ export default function HomePage() {
       
       const navs = navHistory[p.id] || [];
       if (navs.length >= 2) {
-        // 核心修复：只有当该基金更新到了全局最新日期，且买入日期早于或等于最新日期时，才算今日收益
         if (p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
           totalProfitToday += shares * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
         }
@@ -291,11 +284,12 @@ export default function HomePage() {
                 onTouchStart={handleCalendarTouchStart}
                 onTouchEnd={handleCalendarTouchEnd}
               >
-                {/* ★ 核心：把已经拉取好的数据直接传进去 */}
+                {/* ★ 核心修复：补上了 transactions 传入，并传入了 expectedTotalProfit 进行平滑对齐 */}
                 <CalendarView 
                   allHoldings={allHoldings} 
                   navHistory={navHistory} 
-                  globalStats={globalStats}
+                  transactions={transactions}
+                  expectedTotalProfit={globalStats.monthProfit}
                 />
               </div>
             )}

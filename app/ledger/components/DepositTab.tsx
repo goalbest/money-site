@@ -52,8 +52,9 @@ export default function DepositTab({
 
     const calculated = ascMonths.map((m) => {
       const flow = transactions.filter((t: any) => t.trade_date.startsWith(m));
-      const income = flow.filter((t: any) => t.type === "转入").reduce((s: any, t: any) => s + Number(t.amount), 0);
-      const expense = flow.filter((t: any) => t.type === "转出").reduce((s: any, t: any) => s + Number(t.amount), 0);
+      // 保持使用 Math.abs，防止出现负数累加
+      const income = flow.filter((t: any) => t.type === "转入").reduce((s: any, t: any) => s + Math.abs(Number(t.amount)), 0);
+      const expense = flow.filter((t: any) => t.type === "转出").reduce((s: any, t: any) => s + Math.abs(Number(t.amount)), 0);
       
       const snap = snapshots.find((s: any) => s.month === m);
       const trueTotal = snap ? Number(snap.total_assets) : null;
@@ -88,8 +89,9 @@ export default function DepositTab({
         if (t.trade_date > snapDate) {
           const acc = t.account || "余额";
           if (baseDist[acc] === undefined) baseDist[acc] = 0; 
-          if (t.type === "转入") baseDist[acc] += Number(t.amount);
-          else baseDist[acc] -= Number(t.amount);
+          // 计算余额分布时严格使用绝对值
+          if (t.type === "转入") baseDist[acc] += Math.abs(Number(t.amount));
+          else baseDist[acc] -= Math.abs(Number(t.amount));
         }
       });
     }
@@ -164,7 +166,6 @@ export default function DepositTab({
         
         <div className="relative z-10">
           <div className="flex items-start justify-between mb-2">
-            {/* 左侧：点击展开 */}
             <div className="cursor-pointer flex-1" onClick={(e) => { e.stopPropagation(); setIsAssetExpanded(!isAssetExpanded); }}>
               <div className="text-[13px] text-white/80 font-medium tracking-widest mb-1">当前总资产（元）</div>
               <div className="text-white leading-none font-mono font-bold tracking-tight tabular flex items-baseline text-[36px] sm:text-[44px]">
@@ -173,7 +174,6 @@ export default function DepositTab({
               </div>
             </div>
             
-            {/* 右侧：只有箭头 */}
             <div className="flex flex-col items-end gap-1.5 justify-center h-full pt-2">
               <div 
                 className={`w-8 h-8 rounded-full bg-white/10 flex items-center justify-center backdrop-blur transition-transform duration-300 cursor-pointer z-20 ${isAssetExpanded ? "rotate-180" : ""}`}
@@ -196,7 +196,6 @@ export default function DepositTab({
                     <div key={name} className="bg-white/10 rounded-xl p-3 flex flex-col justify-between border border-white/5 backdrop-blur-sm">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-[11px] text-white/70">{name}</span>
-                        {/* ★ 把开关放进基金和股票的卡片里 */}
                         {(isFund || isStock) && (
                           <div 
                             className="flex items-center gap-1 cursor-pointer z-20"
@@ -283,8 +282,9 @@ export default function DepositTab({
                         <div className="text-[11px] text-slate-400 mt-0.5">{t.trade_date} · {isSnapshot ? "包含更新资产分布" : t.category}</div>
                       </div>
                     </div>
+                    {/* ★ 修复核心：加 Math.abs 强制取绝对值，防止 +- 号叠加 */}
                     <div className={`font-mono font-bold text-[15px] ${isSnapshot ? "text-slate-800" : isIncome ? "text-rose-500" : "text-emerald-600"}`}>
-                      {isSnapshot ? `¥${t.amount.toLocaleString()}` : `${isIncome ? "+" : "-"}${Number(t.amount).toFixed(2)}`}
+                      {isSnapshot ? `¥${Number(t.amount).toLocaleString()}` : `${isIncome ? "+" : "-"}${Math.abs(Number(t.amount)).toFixed(2)}`}
                     </div>
                   </div>
                 );

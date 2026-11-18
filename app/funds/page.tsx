@@ -10,8 +10,9 @@ import UpdateCashModal from "./components/UpdateCashModal";
 import CashBanner from "./components/CashBanner";
 import FundCalendar from "./components/FundCalendar";
 
-const TABS = ["all", "fund", "stock", "calendar"];
-const CACHE_KEY = "cache_funds_page_v3"; 
+// ★ 逻辑顺序，用于支持滑动
+const LOGICAL_TABS = ["calendar", "all", "fund", "stock"];
+const CACHE_KEY = "cache_funds_page_v4"; // ★ 升级缓存，强制拉取最新数据
 
 export default function FundsPage() {
   const [mounted, setMounted] = useState(false);
@@ -94,15 +95,18 @@ export default function FundsPage() {
 
       let newHistoryMap: Record<string, any[]> = {};
       if (productIds.length > 0) {
+        // ★ 核心修复：改成 descending: false（从新到老），防止 limit 把最新数据截断
         const { data: navs } = await supabase
           .from("fund_stock_history")
           .select("product_id, nav_date, price")
           .in("product_id", productIds)
-          .order("nav_date", { ascending: true })
+          .order("nav_date", { ascending: false }) // 拿最新的
           .limit(10000);
 
         if (navs) {
-          navs.forEach((n: any) => {
+          // 拿完之后，再反转回从老到新，方便后续计算
+          const sortedNavs = [...navs].reverse();
+          sortedNavs.forEach((n: any) => {
             if (!newHistoryMap[n.product_id]) newHistoryMap[n.product_id] = [];
             newHistoryMap[n.product_id].push({ date: n.nav_date, price: Number(n.price) });
           });
@@ -175,11 +179,15 @@ export default function FundsPage() {
     touchStartRef.current = null;
 
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      const currentIndex = TABS.indexOf(activeTab);
-      if (dx > 0 && currentIndex < TABS.length - 1) {
-        handleTabChange(TABS[currentIndex + 1]);
+      // ★ 核心修改：基于 LOGICAL_TABS 数组的索引进行滑动切换
+      const currentIndex = LOGICAL_TABS.indexOf(activeTab);
+      
+      if (dx > 0 && currentIndex < LOGICAL_TABS.length - 1) {
+        // 向左滑（dx > 0），去下一个 Tab (例如 日历 -> 全部)
+        handleTabChange(LOGICAL_TABS[currentIndex + 1]);
       } else if (dx < 0 && currentIndex > 0) {
-        handleTabChange(TABS[currentIndex - 1]);
+        // 向右滑（dx < 0），去上一个 Tab (例如 全部 -> 日历)
+        handleTabChange(LOGICAL_TABS[currentIndex - 1]);
       }
     }
   };
@@ -265,7 +273,6 @@ export default function FundsPage() {
 
         <AssetOverviewCard stats={stats} />
         
-        {/* ★ 终极对称布局：[日历] [全部|基金|股票] [可用] */}
         <div className="flex items-center gap-2 mb-6">
           
           {/* 左侧：日历胶囊 */}
@@ -277,7 +284,7 @@ export default function FundsPage() {
                 : "bg-white/90 backdrop-blur-md border-white/60 shadow-sm text-slate-600 hover:bg-white"
             }`}
           >
-            <span className={`text-[9px] font-medium leading-tight mb-0.5 ${activeTab === "calendar" ? "text-amber-400/80" : "text-slate-500"}`}></span>
+            <span className={`text-[9px] font-medium leading-tight mb-0.5 ${activeTab === "calendar" ? "text-amber-400/80" : "text-slate-500"}`}>视图</span>
             <span className="text-[12px] font-bold leading-tight flex items-center gap-1">
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
                 <rect x="3" y="5" width="18" height="16" rx="2.5" />

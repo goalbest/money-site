@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo } from "react";
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -23,22 +23,17 @@ export default function FundCalendar({
   
   const [month, setMonth] = useState(currentMonth);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  
+  // ★ 新增：单产品筛选状态。null 代表全部
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
 
-  // ★ 自动寻找有数据的月份，防止用户当前月没数据导致满屏空白
-  useEffect(() => {
-    if (!historyMap || Object.keys(historyMap).length === 0) return;
-    let latestDate = "";
-    Object.values(historyMap).forEach(hist => {
-      const last = hist[hist.length - 1];
-      if (last && last.date && last.date > latestDate) latestDate = last.date;
-    });
-    if (latestDate) {
-      const latestMonth = latestDate.slice(0, 7);
-      if (latestMonth < currentMonth) {
-         setMonth(latestMonth);
-      }
-    }
-  }, [historyMap, currentMonth]);
+  // ★ 提取产品列表用于渲染筛选胶囊
+  const productList = useMemo(() => {
+    return data.map((item) => {
+      const fs = Array.isArray(item.fund_stocks) ? item.fund_stocks[0] : item.fund_stocks;
+      return fs ? { id: fs.id, name: fs.name, type: fs.type } : null;
+    }).filter(Boolean);
+  }, [data]);
 
   const { dayMap, posDayMap, negDayMap, productDayMap, monthlyStats } = useMemo(() => {
     const dMap: Record<string, number> = {};
@@ -46,7 +41,13 @@ export default function FundCalendar({
     const negMap: Record<string, number> = {};
     const pDayMap: Record<string, Record<string, number>> = {};
     
-    const filteredData = data;
+    // ★ 根据筛选状态过滤数据
+    const filteredData = selectedProductId 
+      ? data.filter((item) => {
+          const fs = Array.isArray(item.fund_stocks) ? item.fund_stocks[0] : item.fund_stocks;
+          return fs?.id === selectedProductId;
+        })
+      : data;
 
     filteredData.forEach((item) => {
       const fs = Array.isArray(item.fund_stocks) ? item.fund_stocks[0] : item.fund_stocks;
@@ -56,7 +57,7 @@ export default function FundCalendar({
       if (shares <= 0) return;
 
       const hist = historyMap[fs.id] || [];
-      if (hist.length < 2) return;
+      if (hist.length < 2) return; 
 
       for (let i = 1; i < hist.length; i++) {
         const today = hist[i];
@@ -64,7 +65,6 @@ export default function FundCalendar({
         
         if (!today.date.startsWith(month)) continue;
         
-        // 确保价格是数字，防止 NaN 污染数据
         const p1 = Number(today.price);
         const p2 = Number(prev.price);
         if (isNaN(p1) || isNaN(p2)) continue;
@@ -99,7 +99,7 @@ export default function FundCalendar({
     } : null;
 
     return { dayMap: dMap, posDayMap: posMap, negDayMap: negMap, productDayMap: pDayMap, monthlyStats: stats };
-  }, [data, historyMap, month]);
+  }, [data, historyMap, month, selectedProductId]);
 
   const goPrevMonth = () => {
     const [y, m] = month.split("-").map(Number);
@@ -225,7 +225,7 @@ export default function FundCalendar({
         </button>
       </div>
 
-      {monthlyStats && (
+      {monthlyStats ? (
         <div className="bg-white rounded-[24px] p-5 shadow-sm border border-slate-100">
           <div className="text-[11px] text-slate-400 mb-1">当月累计收益</div>
           <div className="flex items-baseline gap-3 mb-4">
@@ -248,6 +248,42 @@ export default function FundCalendar({
               <div className="font-mono font-bold text-[13px] text-emerald-600">{monthlyStats.minDay.profit.toFixed(2)}</div>
             </div>
           </div>
+        </div>
+      ) : (
+        <div className="bg-white rounded-[24px] p-5 shadow-sm border border-slate-100 text-center py-8">
+          <div className="text-[13px] text-slate-400">
+            本月暂无净值数据
+            <div className="text-[11px] text-slate-300 mt-1">请点击右上角刷新按钮同步最新行情</div>
+          </div>
+        </div>
+      )}
+
+      {/* ★ 新增：单产品筛选栏 */}
+      {productList.length > 0 && (
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 px-1">
+          <button 
+            onClick={() => setSelectedProductId(null)}
+            className={`px-3 py-1.5 rounded-full text-[12px] font-medium transition-all shrink-0 ${
+              selectedProductId === null 
+                ? "bg-slate-900 text-white shadow-md shadow-slate-900/20" 
+                : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            全部产品
+          </button>
+          {productList.map(p => (
+            <button 
+              key={p.id}
+              onClick={() => setSelectedProductId(p.id)}
+              className={`px-3 py-1.5 rounded-full text-[12px] font-medium transition-all shrink-0 ${
+                selectedProductId === p.id 
+                  ? "bg-slate-900 text-white shadow-md shadow-slate-900/20" 
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              {p.name}
+            </button>
+          ))}
         </div>
       )}
 
@@ -288,7 +324,7 @@ export default function FundCalendar({
             </div>
             <div>
               {dailyList.length === 0 ? (
-                <div className="py-10 text-center text-slate-400 text-xs">本月暂无收益数据</div>
+                <div className="py-10 text-center text-slate-400 text-xs">本月暂无收益明细</div>
               ) : (
                 dailyList.map((row) => (
                   <button key={row.date} onClick={() => setSelectedDate(row.date)} className="w-full flex items-center justify-between px-4 py-3 border-b border-slate-50 last:border-0 hover:bg-slate-50 text-left transition-colors">

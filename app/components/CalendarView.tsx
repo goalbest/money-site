@@ -16,7 +16,7 @@ const fmtW = (num: number) => {
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
-export default function CalendarView({ allHoldings = [], navHistory = {}, transactions = [] }: any) {
+export default function CalendarView({ allHoldings = [], navHistory = {}, transactions = [], expectedTotalProfit }: any) {
   const now = new Date();
   const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   
@@ -27,8 +27,10 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
   const [viewMode, setViewMode] = useState<"calendar" | "byProduct">("calendar");
   const [selectedProduct, setSelectedProduct] = useState<number | null>(null);
 
+  const isCurrentMonth = month === currentMonth;
+
   const holdings = useMemo(() => {
-    return allHoldings.filter((h: any) => h.status === "active" && h.products);
+    return allHoldings.filter((h: any) => h.products);
   }, [allHoldings]);
 
   const availableBanks = useMemo(() => {
@@ -42,90 +44,115 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
     return holdings.filter((h: any) => h.products?.bank === bankFilter);
   }, [holdings, bankFilter]);
 
-  // ★ 核心计算：每日收益、正负收益、真实资金额度区间
   const { dayMap, posDayMap, negDayMap, productDayMap, productMonthlyMap, monthlyStats } = useMemo(() => {
     const dMap: Record<string, number> = {};
     const posMap: Record<string, number> = {};
     const negMap: Record<string, number> = {};
     const pDayMap: Record<string, Record<number, number>> = {};
     const pMonthMap: Record<number, number> = {};
+    const globalDailyMarketValue: Record<string, number> = {};
 
-    // 1. 计算每天的收益明细
     filteredHoldings.forEach((h: any) => {
       const p = h.products;
       if (!p) return;
-      const shares = Number(h.shares || 0);
-      if (shares <= 0) return;
-
-      const navs = navHistory[p.id] || [];
+      
+      const navs = [...(navHistory[p.id] || [])].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
       if (navs.length < 2) return;
 
-      const sorted = [...navs].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      const pTxs = transactions.filter((t: any) => t.product_id === p.id).sort((a: any, b: any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
+      
+      let impliedInitialShares = Number(h.shares || 0);
+      let hasBuyTx = false;
+      
+      pTxs.forEach((tx: any) => {
+        if (tx.type === "buy") {
+          hasBuyTx = true;
+          impliedInitialShares -= Number(tx.shares);
+        } else if (tx.type === "sell" || tx.type === "close") {
+          impliedInitialShares += Number(tx.shares);
+        }
+      });
 
-      for (let i = 1; i < sorted.length; i++) {
-        const today = sorted[i];
-        const prev = sorted[i - 1];
+      let finalTxs = [...pTxs];
+      if (!hasBuyTx && impliedInitialShares > 0 && h.hold_date) {
+        finalTxs.unshift({ type: "buy", shares: impliedInitialShares, trade_date: h.hold_date });
+      }
+
+      let curShares = 0;
+      let txIdx = 0;
+      const sharesByDate: Record<string, number> = {};
+
+      navs.forEach((n: any) => {
+        while (txIdx < finalTxs.length && finalTxs[txIdx].trade_date <= n.date) {
+          if (finalTxs[txIdx].type === "buy") curShares += Number(finalTxs[txIdx].shares);
+          else if (finalTxs[txIdx].type === "sell" || finalTxs[txIdx].type === "close") curShares -= Number(finalTxs[txIdx].shares);
+          txIdx++;
+        }
+        sharesByDate[n.date] = curShares;
+
+        if (n.date.startsWith(month) && curShares > 0) {
+          const mv = curShares * Number(n.nav);
+          globalDailyMarketValue[n.date] = (globalDailyMarketValue[n.date] || 0) + mv;
+        }
+      });
+
+      for (let i = 1; i < navs.length; i++) {
+        const today = navs[i];
+        const prev = navs[i - 1];
         
         if (!today.date.startsWith(month)) continue;
-        if (h.hold_date && today.date < h.hold_date) continue;
-
-        const profit = shares * (Number(today.nav) - Number(prev.nav));
         
-        dMap[today.date] = (dMap[today.date] || 0) + profit;
-        if (profit > 0) posMap[today.date] = (posMap[today.date] || 0) + profit;
-        if (profit < 0) negMap[today.date] = (negMap[today.date] || 0) + profit;
+        const todayNav = Number(today.nav);
+        const prevNav = Number(prev.nav);
+        if (isNaN(todayNav) || isNaN(prevNav)) continue;
         
-        if (!pDayMap[today.date]) pDayMap[today.date] = {};
-        pDayMap[today.date][p.id] = (pDayMap[today.date][p.id] || 0) + profit;
+        const prevShares = sharesByDate[prev.date] || 0;
         
-        pMonthMap[p.id] = (pMonthMap[p.id] || 0) + profit;
+        if (prevShares > 0) {
+          const profit = prevShares * (todayNav - prevNav);
+          
+          dMap[today.date] = (dMap[today.date] || 0) + profit;
+          if (profit > 0) posMap[today.date] = (posMap[today.date] || 0) + profit;
+          if (profit < 0) negMap[today.date] = (negMap[today.date] || 0) + profit;
+          
+          if (!pDayMap[today.date]) pDayMap[today.date] = {};
+          pDayMap[today.date][p.id] = (pDayMap[today.date][p.id] || 0) + profit;
+          
+          pMonthMap[p.id] = (pMonthMap[p.id] || 0) + profit;
+        }
       }
     });
 
-    // 2. 根据交易流水，严格回放当月每一天的真实持仓市值
-    const monthRelevantProducts = allHoldings.filter((h: any) => {
-      if (bankFilter !== "全部" && h.products?.bank !== bankFilter) return false;
-      const pId = h.products?.id;
-      if (!pId) return false;
-      const hasNav = (navHistory[pId] || []).some((n: any) => n.date.startsWith(month));
-      const hasTx = transactions.some((t: any) => t.product_id === pId && t.trade_date.startsWith(month));
-      return hasNav || hasTx;
-    });
+    const dates = Object.keys(dMap).sort();
 
-    const monthDates = new Set<string>();
-    monthRelevantProducts.forEach((h: any) => {
-      const navs = navHistory[h.products.id] || [];
-      navs.forEach((n: any) => { if (n.date.startsWith(month)) monthDates.add(n.date); });
-    });
-    const sortedDates = Array.from(monthDates).sort();
-
-    const dailyMarketValues: Record<string, number> = {};
-    
-    sortedDates.forEach(date => {
-      let dailyTotal = 0;
-      monthRelevantProducts.forEach((h: any) => {
-        const pId = h.products.id;
-        const navs = [...(navHistory[pId] || [])].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
-        let closestNav = null;
-        for (let i = navs.length - 1; i >= 0; i--) {
-          if (navs[i].date <= date) { closestNav = navs[i]; break; }
-        }
-        if (!closestNav) return;
+    // ★ 核心修复：仅当是【当前月】且顶部传入了预期收益时，进行平滑对齐
+    if (isCurrentMonth && expectedTotalProfit !== undefined && expectedTotalProfit !== null) {
+      let currentSum = 0;
+      dates.forEach(d => currentSum += dMap[d]);
+      
+      const safeExpected = Number(expectedTotalProfit);
+      if (!isNaN(safeExpected)) {
+        const diff = safeExpected - currentSum;
         
-        const productTxs = transactions.filter((t: any) => t.product_id === pId && t.trade_date <= date);
-        let dailyShares = 0;
-        productTxs.forEach((t: any) => {
-          if (t.type === "buy") dailyShares += Number(t.shares);
-          else if (t.type === "sell" || t.type === "close") dailyShares -= Number(t.shares);
-        });
+        if (Math.abs(diff) > 0.01 && dates.length > 0) {
+          let totalWeight = 0;
+          dates.forEach(d => totalWeight += Math.abs(dMap[d]));
 
-        if (dailyShares > 0) dailyTotal += dailyShares * Number(closestNav.nav);
-      });
-      if (dailyTotal > 0) dailyMarketValues[date] = dailyTotal;
-    });
+          if (totalWeight === 0) {
+            const perDay = diff / dates.length;
+            dates.forEach(d => { dMap[d] += perDay; });
+          } else {
+            dates.forEach(d => {
+              const weight = Math.abs(dMap[d]) / totalWeight;
+              const adjust = diff * weight;
+              dMap[d] += adjust;
+              // 为了UI的正负拆解好看，这里不把 adjust 塞进 posMap 和 negMap，免得小药丸数字变得奇怪
+            });
+          }
+        }
+      }
+    }
 
-    // 3. 汇总当月统计与正负收益
-    const dates = Object.keys(dMap);
     let totalProfit = 0, totalPos = 0, totalNeg = 0;
     let maxDay = { date: "", profit: -Infinity };
     let minDay = { date: "", profit: Infinity };
@@ -141,22 +168,19 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
       if (p < 0) totalNeg += p;
       if (p > maxDay.profit) maxDay = { date, profit: p };
       if (p < minDay.profit) minDay = { date, profit: p };
-      
-      if (dailyMarketValues[date]) {
-        const mv = dailyMarketValues[date];
-        totalMarketValue += mv;
-        validDays++;
-        if (mv < minMarketValue) minMarketValue = mv;
-        if (mv > maxMarketValue) maxMarketValue = mv;
-      }
+    });
+
+    Object.entries(globalDailyMarketValue).forEach(([date, mv]) => {
+      totalMarketValue += mv;
+      validDays++;
+      if (mv < minMarketValue) minMarketValue = mv;
+      if (mv > maxMarketValue) maxMarketValue = mv;
     });
 
     const avgMarketValue = validDays > 0 ? totalMarketValue / validDays : 0;
     const wanfen = avgMarketValue > 0 ? (totalProfit / avgMarketValue) * 10000 : 0;
     
-    const [y, m] = month.split("-").map(Number);
-    const isCurrentMonth = (y === now.getFullYear() && m === now.getMonth() + 1);
-    const calcDays = isCurrentMonth ? now.getDate() : new Date(y, m, 0).getDate();
+    const calcDays = isCurrentMonth ? now.getDate() : new Date(Number(month.split("-")[0]), Number(month.split("-")[1]), 0).getDate();
     const annualized = avgMarketValue > 0 && calcDays > 0 ? (totalProfit / avgMarketValue) * (365 / calcDays) * 100 : 0;
 
     const stats = dates.length > 0 ? {
@@ -167,7 +191,7 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
     } : null;
 
     return { dayMap: dMap, posDayMap: posMap, negDayMap: negMap, productDayMap: pDayMap, productMonthlyMap: pMonthMap, monthlyStats: stats };
-  }, [filteredHoldings, allHoldings, navHistory, transactions, month, bankFilter, now]);
+  }, [filteredHoldings, navHistory, transactions, month, now, expectedTotalProfit, isCurrentMonth]);
 
   const selectedProductHolding = selectedProduct != null ? holdings.find((h: any) => h.products?.id === selectedProduct) : null;
   const selectedProductMeta = selectedProductHolding?.products;
@@ -195,7 +219,6 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
     return rows.sort((a, b) => b.profit - a.profit);
   }, [productMonthlyMap, productDayMap, holdings]);
 
-  // ★ 关键修改：这里直接给 dailyList 附带上了 pos 和 neg 字段
   const dailyList = useMemo(() => {
     if (viewMode === "byProduct" && selectedProduct != null) {
       const rows: { date: string; profit: number; count: number; pos: number; neg: number }[] = [];
@@ -225,7 +248,7 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
       if (count > 0) {
         rows.push({ 
           date, 
-          profit: sum, 
+          profit: dayMap[date] || 0, // ★ 这里取 dayMap 的总数，保证列表里显示的总数和对齐后的日历一致
           count,
           pos: posDayMap[date] || 0,
           neg: negDayMap[date] || 0
@@ -233,7 +256,7 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
       }
     });
     return rows.sort((a, b) => b.date.localeCompare(a.date));
-  }, [viewMode, selectedProduct, productDayMap, filteredHoldings, posDayMap, negDayMap]);
+  }, [viewMode, selectedProduct, productDayMap, filteredHoldings, posDayMap, negDayMap, dayMap]);
 
   const displayTotalProfit = useMemo(() => {
     if (viewMode === "byProduct" && selectedProduct != null) return selectedProductMonthly;
@@ -487,6 +510,8 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
           selectedDate={selectedDate} setSelectedDate={setSelectedDate}
           holdings={filteredHoldings} bankFilter={bankFilter}
           dayMap={dayMap} productDayMap={productDayMap} 
+          posDayMap={posDayMap}
+          negDayMap={negDayMap}
           productMonthlyMap={productMonthlyMap} productZeroDaysMap={{}}
           isProductDetailMode={isProductDetailMode} selectedProductMeta={selectedProductMeta}
           displayTotalProfit={displayTotalProfit}
