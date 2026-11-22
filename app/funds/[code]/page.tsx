@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import { createChart, ColorType, AreaSeries, LineStyle } from "lightweight-charts";
+import TradeModal from "../components/TradeModal";
 
 type Range = "1m" | "3m" | "1y" | "all";
 const RANGES: { key: Range; label: string; days: number }[] = [
@@ -20,7 +21,7 @@ export default function AssetDetailPage() {
   const code = params?.code as string;
   const type = searchParams?.get("type") || "fund";
 
-  const CACHE_KEY = `cache_asset_detail_v1_${code}`;
+  const CACHE_KEY = `cache_asset_detail_v2_${code}`;
 
   const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -31,9 +32,12 @@ export default function AssetDetailPage() {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [hoverData, setHoverData] = useState<{ time: string, value: number } | null>(null);
 
+  const [isTradeModalOpen, setIsTradeModalOpen] = useState(false);
+  const [tradeType, setTradeType] = useState<"buy" | "sell">("buy");
+  const [transactions, setTransactions] = useState<any[]>([]);
+
   const chartContainerRef = useRef<HTMLDivElement>(null);
 
-  // ★ 核心优化：从缓存初始化，实现秒开
   const [data, setData] = useState<any>(() => {
     if (typeof window !== "undefined") {
       const c = localStorage.getItem(CACHE_KEY);
@@ -61,74 +65,84 @@ export default function AssetDetailPage() {
   useEffect(() => {
     setMounted(true);
     if (typeof window !== "undefined") {
-      // 如果没缓存，才显示全屏 loading
       setLoading(!localStorage.getItem(CACHE_KEY));
     }
   }, [CACHE_KEY]);
 
-  // ★ 核心优化：并行拉取，后台静默更新
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!mounted || !code) return;
     const userId = localStorage.getItem("user_id");
 
-    async function load() {
-      try {
-        // 并行请求基本信息
-        const [stockRes, holdingRes] = await Promise.all([
-          supabase.from("fund_stocks").select("*").eq("code", code).maybeSingle(),
-          userId ? supabase.from("fund_stock_holdings").select("*").eq("user_id", userId).eq("product_id", (await supabase.from("fund_stocks").select("id").eq("code", code).single()).data?.id).maybeSingle() : Promise.resolve({ data: null })
-        ]);
+    try {
+      const { data: stock } = await supabase.from("fund_stocks").select("*").eq("code", code).maybeSingle();
+      if (!stock) { setLoading(false); return; }
 
-        const stock = stockRes.data;
-        if (!stock) { setLoading(false); return; }
+      let holding = null;
+      if (userId) {
+        const { data: hData } = await supabase.from("fund_stock_holdings")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("product_id", stock.id)
+          .maybeSingle();
+        holding = hData;
+      }
+      
+      const { data: navs } = await supabase.from("fund_stock_history").select("nav_date, price").eq("product_id", stock.id).order("nav_date", { ascending: true }).limit(10000);
 
-        const holding = holdingRes.data;
-        
-        // 请求历史数据
-        const { data: navs } = await supabase.from("fund_stock_history").select("nav_date, price").eq("product_id", stock.id).order("nav_date", { ascending: true }).limit(10000);
+      let mins = [];
+      let dates = [];
+      if (type === "stock") {
+        const { data: dateData } = await supabase.from("stock_minute_data").select("trade_date").eq("product_id", stock.id).order("trade_date", { ascending: false }).limit(100);
+        if (dateData && dateData.length > 0) {
+          dates = [...new Set(dateData.map(d => d.trade_date))];
+          setAvailableDates(dates);
+          
+          const targetDate = selectedMinuteDate || dates[0];
+          if (!selectedMinuteDate && dates[0]) setSelectedMinuteDate(dates[0]);
 
-        // 请求分时数据 (仅股票)
-        let mins = [];
-        let dates = [];
-        if (type === "stock") {
-          const { data: dateData } = await supabase.from("stock_minute_data").select("trade_date").eq("product_id", stock.id).order("trade_date", { ascending: false }).limit(100);
-          if (dateData && dateData.length > 0) {
-            dates = [...new Set(dateData.map(d => d.trade_date))];
-            setAvailableDates(dates);
-            
-            const targetDate = selectedMinuteDate || dates[0];
-            if (!selectedMinuteDate && dates[0]) setSelectedMinuteDate(dates[0]);
-
-            if (targetDate) {
-              const { data: mData } = await supabase.from("stock_minute_data").select("time_str, price").eq("product_id", stock.id).eq("trade_date", targetDate).order("time_str", { ascending: true });
-              if (mData) mins = mData.map(m => ({ time: m.time_str, price: Number(m.price) }));
-            }
+          if (targetDate) {
+            const { data: mData } = await supabase.from("stock_minute_data").select("time_str, price").eq("product_id", stock.id).eq("trade_date", targetDate).order("time_str", { ascending: true });
+            if (mData) mins = mData.map(m => ({ time: m.time_str, price: Number(m.price) }));
           }
         }
-
-        const newData = { ...stock, holding };
-        const newHistory = navs || [];
-
-        setData(newData);
-        setHistory(newHistory);
-        if (mins.length > 0) setMinuteData(mins);
-        setLoading(false);
-
-        // 更新缓存
-        localStorage.setItem(CACHE_KEY, JSON.stringify({
-          data: newData,
-          history: newHistory,
-          minuteData: mins
-        }));
-      } catch (error) {
-        console.error("加载失败:", error);
-        setLoading(false);
       }
-    }
-    load();
-  }, [code, type, mounted, CACHE_KEY, selectedMinuteDate]);
 
-  // 计算图表视口数据
+      if (userId) {
+        // ★ 修复：增加 id 降序，确保同一天刚刚插入的记录排在最前面
+        const { data: txs, error: txErr } = await supabase.from("fund_stock_transactions")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("product_id", stock.id)
+          .order("trade_date", { ascending: false })
+          .order("id", { ascending: false });
+          
+        if (txErr) console.error("拉取流水失败", txErr);
+        setTransactions(txs || []);
+      }
+
+      const newData = { ...stock, holding };
+      const newHistory = navs || [];
+
+      setData(newData);
+      setHistory(newHistory);
+      if (mins.length > 0) setMinuteData(mins);
+      setLoading(false);
+
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        data: newData,
+        history: newHistory,
+        minuteData: mins
+      }));
+    } catch (error) {
+      console.error("加载失败:", error);
+      setLoading(false);
+    }
+  }, [code, type, mounted, selectedMinuteDate, CACHE_KEY]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
   const filteredHistory = useMemo(() => {
     if (history.length === 0) return [];
     if (range === "all") return history;
@@ -149,7 +163,6 @@ export default function AssetDetailPage() {
     }
   }, [viewType, filteredHistory, minuteData, selectedMinuteDate]);
 
-  // 渲染图表
   useEffect(() => {
     if (!chartContainerRef.current || loading || !data) return;
     
@@ -157,12 +170,10 @@ export default function AssetDetailPage() {
     setHoverData(null);
 
     const isDaily = viewType === "daily";
-    // 图表底层使用全量数据，保证拖动时前后能衔接
     let chartRenderData = isDaily 
       ? history.map(h => ({ time: h.nav_date, value: Number(h.price) }))
       : minuteData.map(m => ({ time: `${selectedMinuteDate || new Date().toISOString().split("T")[0]} ${m.time}`, value: m.price }));
 
-    // 深度去重
     chartRenderData = chartRenderData.filter((v, i, a) => i === 0 || v.time !== a[i-1].time);
     if (chartRenderData.length === 0) return;
 
@@ -180,11 +191,7 @@ export default function AssetDetailPage() {
       height: 220,
       rightPriceScale: { visible: true, borderVisible: false },
       timeScale: { visible: false },
-      // ★ 核心：彻底关闭十字光标（不显示横竖虚线）
-      crosshair: { 
-        vertLine: { visible: false }, 
-        horzLine: { visible: false } 
-      },
+      crosshair: { vertLine: { visible: false }, horzLine: { visible: false } },
       handleScroll: true, 
       handleScale: true,  
     });
@@ -194,7 +201,7 @@ export default function AssetDetailPage() {
       topColor: `${color}30`,
       bottomColor: `${color}00`,
       lineWidth: 2,
-      crosshairMarkerVisible: false, // 隐藏原点
+      crosshairMarkerVisible: false,
       priceLineVisible: true,       
       priceLineColor: color,
       priceLineStyle: LineStyle.Dashed,
@@ -202,28 +209,18 @@ export default function AssetDetailPage() {
 
     series.setData(chartRenderData);
     
-    // 框选视口
     if (isDaily && range !== "all" && filteredHistory.length > 0) {
       const startTime = filteredHistory[0].nav_date;
       const startIndex = Math.max(0, chartRenderData.findIndex(d => d.time === startTime));
-      chart.timeScale().setVisibleLogicalRange({
-        from: startIndex,
-        to: chartRenderData.length + 4
-      });
+      chart.timeScale().setVisibleLogicalRange({ from: startIndex, to: chartRenderData.length + 4 });
     } else {
       chart.timeScale().fitContent();
     }
 
-    // 监听滑动，只更新顶部气泡，不渲染坐标线
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time || !param.seriesData.size) {
-        setHoverData(null);
-        return;
-      }
+      if (!param.time || !param.seriesData.size) { setHoverData(null); return; }
       const price = param.seriesData.get(series)?.value;
-      if (price !== undefined) {
-        setHoverData({ time: param.time as string, value: price });
-      }
+      if (price !== undefined) setHoverData({ time: param.time as string, value: price });
     });
 
     chart.subscribeClick((param) => {
@@ -268,7 +265,7 @@ export default function AssetDetailPage() {
   const endDate = activeChartData.length > 0 ? formatDate(activeChartData[activeChartData.length - 1].time) : "";
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-slate-50 pb-28">
       <div className="bg-white px-5 pt-12 pb-4 sticky top-0 z-30 shadow-sm flex items-center gap-3">
         <button onClick={() => router.back()} className="w-8 h-8 flex items-center justify-center rounded-full bg-slate-100 text-slate-600">
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
@@ -381,9 +378,7 @@ export default function AssetDetailPage() {
             <div ref={chartContainerRef} className="w-full h-[220px] relative cursor-crosshair" />
 
             {activeChartData.length === 0 && (
-              <div className="absolute inset-0 flex items-center justify-center text-slate-300 text-xs bg-slate-50/50">
-                暂无走势数据
-              </div>
+              <div className="absolute inset-0 flex items-center justify-center text-slate-300 text-xs bg-slate-50/50">暂无走势数据</div>
             )}
             
             <div className="flex justify-between text-[10px] text-slate-400 font-mono mt-2 px-1">
@@ -391,19 +386,64 @@ export default function AssetDetailPage() {
               <span>{endDate}</span>
             </div>
           </div>
+        </div>
 
-          {type === "stock" && viewType === "daily" && (
-             <div className="text-center text-[10px] text-slate-400 mt-2">
-               提示：点击日K线上任意一点，可直接跳转查看当天的分时走势
-             </div>
+        <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100">
+          <div className="text-[15px] font-bold text-slate-900 mb-3">交易明细</div>
+          {transactions.length === 0 ? (
+            <div className="text-center text-slate-400 text-xs py-4">暂无交易记录</div>
+          ) : (
+            <div className="space-y-3">
+              {transactions.map((tx) => {
+                const isBuy = tx.type === "buy";
+                return (
+                  <div key={tx.id} className="flex items-center justify-between py-2 border-b border-slate-50 last:border-0">
+                    <div>
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isBuy ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"}`}>
+                          {isBuy ? "买入" : "卖出"}
+                        </span>
+                        <span className="text-[13px] font-medium text-slate-800">{tx.shares} 股</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono">{tx.trade_date}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[13px] font-mono font-bold text-slate-900">¥{Number(tx.amount).toFixed(2)}</div>
+                      <div className="text-[10px] text-slate-400">成交价 {Number(tx.price).toFixed(2)}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
 
-      <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-xl border-t border-slate-200 p-4 pb-8 z-40 max-w-3xl mx-auto flex gap-3">
-        <button className="flex-1 py-3 bg-slate-100 text-slate-700 font-bold rounded-2xl active:scale-95 transition-all">卖出</button>
-        <button className="flex-[2] py-3 bg-gradient-to-r from-rose-500 to-red-500 text-white font-bold rounded-2xl shadow-lg shadow-rose-500/30 active:scale-95 transition-all">买入 / 加仓</button>
+      {/* 底部悬浮操作栏：修复了高度与等宽 */}
+      <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-xl border-t border-slate-200 pt-3 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 max-w-3xl mx-auto flex gap-3 h-[calc(60px+env(safe-area-inset-bottom))]">
+        <button 
+          onClick={() => { setTradeType("sell"); setIsTradeModalOpen(true); }}
+          className="flex-1 h-full flex items-center justify-center bg-slate-100 text-slate-700 font-bold rounded-2xl active:scale-95 transition-all text-[15px]"
+        >
+          卖出
+        </button>
+        <button 
+          onClick={() => { setTradeType("buy"); setIsTradeModalOpen(true); }}
+          className="flex-1 h-full flex items-center justify-center bg-gradient-to-r from-rose-500 to-red-500 text-white font-bold rounded-2xl shadow-lg shadow-rose-500/30 active:scale-95 transition-all text-[15px]"
+        >
+          买入 / 加仓
+        </button>
       </div>
+
+      <TradeModal 
+        isOpen={isTradeModalOpen}
+        onClose={() => setIsTradeModalOpen(false)}
+        userId={typeof window !== "undefined" ? localStorage.getItem("user_id") : null}
+        product={data}
+        holding={data.holding}
+        tradeType={tradeType}
+        onSuccess={load}
+      />
     </div>
   );
 }

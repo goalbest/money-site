@@ -16,7 +16,7 @@ const fmtW = (num: number) => {
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
-export default function CalendarView({ allHoldings = [], navHistory = {}, transactions = [], expectedTotalProfit }: any) {
+export default function CalendarView({ allHoldings = [], navHistory = {}, transactions = [] }: any) {
   const now = new Date();
   const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   
@@ -26,8 +26,6 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"calendar" | "byProduct">("calendar");
   const [selectedProduct, setSelectedProduct] = useState<number | null>(null);
-
-  const isCurrentMonth = month === currentMonth;
 
   const holdings = useMemo(() => {
     return allHoldings.filter((h: any) => h.products);
@@ -62,8 +60,12 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
       const pTxs = transactions.filter((t: any) => t.product_id === p.id).sort((a: any, b: any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
       
       let impliedInitialShares = Number(h.shares || 0);
-      let hasBuyTx = false;
+      // ★ 核心修复：如果产品已清仓（份额变0），必须用本金反推初始份额
+      if (h.status === "closed" && impliedInitialShares === 0 && h.purchase_amount) {
+        impliedInitialShares = Number(h.purchase_amount) / (Number(p.unit_nav) || 1);
+      }
       
+      let hasBuyTx = false;
       pTxs.forEach((tx: any) => {
         if (tx.type === "buy") {
           hasBuyTx = true;
@@ -125,34 +127,6 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
 
     const dates = Object.keys(dMap).sort();
 
-    // ★ 核心修复：仅当是【当前月】且顶部传入了预期收益时，进行平滑对齐
-    if (isCurrentMonth && expectedTotalProfit !== undefined && expectedTotalProfit !== null) {
-      let currentSum = 0;
-      dates.forEach(d => currentSum += dMap[d]);
-      
-      const safeExpected = Number(expectedTotalProfit);
-      if (!isNaN(safeExpected)) {
-        const diff = safeExpected - currentSum;
-        
-        if (Math.abs(diff) > 0.01 && dates.length > 0) {
-          let totalWeight = 0;
-          dates.forEach(d => totalWeight += Math.abs(dMap[d]));
-
-          if (totalWeight === 0) {
-            const perDay = diff / dates.length;
-            dates.forEach(d => { dMap[d] += perDay; });
-          } else {
-            dates.forEach(d => {
-              const weight = Math.abs(dMap[d]) / totalWeight;
-              const adjust = diff * weight;
-              dMap[d] += adjust;
-              // 为了UI的正负拆解好看，这里不把 adjust 塞进 posMap 和 negMap，免得小药丸数字变得奇怪
-            });
-          }
-        }
-      }
-    }
-
     let totalProfit = 0, totalPos = 0, totalNeg = 0;
     let maxDay = { date: "", profit: -Infinity };
     let minDay = { date: "", profit: Infinity };
@@ -180,7 +154,7 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
     const avgMarketValue = validDays > 0 ? totalMarketValue / validDays : 0;
     const wanfen = avgMarketValue > 0 ? (totalProfit / avgMarketValue) * 10000 : 0;
     
-    const calcDays = isCurrentMonth ? now.getDate() : new Date(Number(month.split("-")[0]), Number(month.split("-")[1]), 0).getDate();
+    const calcDays = month === currentMonth ? now.getDate() : new Date(Number(month.split("-")[0]), Number(month.split("-")[1]), 0).getDate();
     const annualized = avgMarketValue > 0 && calcDays > 0 ? (totalProfit / avgMarketValue) * (365 / calcDays) * 100 : 0;
 
     const stats = dates.length > 0 ? {
@@ -191,7 +165,7 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
     } : null;
 
     return { dayMap: dMap, posDayMap: posMap, negDayMap: negMap, productDayMap: pDayMap, productMonthlyMap: pMonthMap, monthlyStats: stats };
-  }, [filteredHoldings, navHistory, transactions, month, now, expectedTotalProfit, isCurrentMonth]);
+  }, [filteredHoldings, navHistory, transactions, month, now, currentMonth]);
 
   const selectedProductHolding = selectedProduct != null ? holdings.find((h: any) => h.products?.id === selectedProduct) : null;
   const selectedProductMeta = selectedProductHolding?.products;
@@ -238,20 +212,18 @@ export default function CalendarView({ allHoldings = [], navHistory = {}, transa
 
     const rows: { date: string; profit: number; count: number; pos: number; neg: number }[] = [];
     Object.entries(productDayMap).forEach(([date, map]) => {
-      let sum = 0, count = 0;
-      Object.entries(map).forEach(([pidStr, profit]) => {
+      let count = 0;
+      Object.entries(map).forEach(([pidStr]) => {
         const meta = filteredHoldings.find((h: any) => h.products?.id === Number(pidStr))?.products;
-        if (!meta) return;
-        sum += profit;
-        count++;
+        if (meta) count++;
       });
       if (count > 0) {
         rows.push({ 
           date, 
-          profit: dayMap[date] || 0, // ★ 这里取 dayMap 的总数，保证列表里显示的总数和对齐后的日历一致
+          profit: dayMap[date] || 0, 
           count,
-          pos: posDayMap[date] || 0,
-          neg: negDayMap[date] || 0
+          pos: posDayMap[date] || 0, 
+          neg: negDayMap[date] || 0  
         });
       }
     });

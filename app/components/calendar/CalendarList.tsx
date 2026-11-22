@@ -15,6 +15,8 @@ type Props = {
   bankFilter: string;
   dayMap: Record<string, number>;
   productDayMap: Record<string, Record<number, number>>;
+  posDayMap?: Record<string, number>;
+  negDayMap?: Record<string, number>;
   productMonthlyMap: Record<number, number>;
   productZeroDaysMap: Record<number, number>;
   isProductDetailMode: boolean;
@@ -32,19 +34,17 @@ export default function CalendarList({
   viewMode, setViewMode, selectedProduct, setSelectedProduct, selectedDate, setSelectedDate,
   holdings, bankFilter, dayMap, productDayMap, productMonthlyMap, productZeroDaysMap,
   isProductDetailMode, selectedProductMeta, displayTotalProfit, dailyList, productMonthlyList,
-  getDayProducts, fmtProfit, selectedProductDayProfit, privacy = false
+  getDayProducts, fmtProfit, selectedProductDayProfit, privacy = false,
+  posDayMap = {}, negDayMap = {}
 }: Props) {
   
-  // ========== 分页逻辑 ==========
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 8;
 
-  // 当切换银行、Tab或返回列表时，重置页码
   useEffect(() => {
     setCurrentPage(1);
   }, [bankFilter, viewMode, selectedProduct]);
 
-  // 计算产品列表的当月正负收益
   const processedProductList = useMemo(() => {
     return productMonthlyList.map((row) => {
       let pos = 0;
@@ -62,7 +62,6 @@ export default function CalendarList({
 
   const totalPages = Math.ceil(processedProductList.length / ITEMS_PER_PAGE);
   
-  // 防止由于数据减少导致页码越界
   useEffect(() => {
     if (currentPage > totalPages && totalPages > 0) {
       setCurrentPage(totalPages);
@@ -73,41 +72,6 @@ export default function CalendarList({
     const start = (currentPage - 1) * ITEMS_PER_PAGE;
     return processedProductList.slice(start, start + ITEMS_PER_PAGE);
   }, [processedProductList, currentPage]);
-
-
-  // ========== 单日正负拆解 ==========
-  const calcDayPosNeg = (date: string) => {
-    let pos = 0;
-    let neg = 0;
-    if (isProductDetailMode) return { pos, neg };
-
-    const dayProducts = productDayMap[date] || {};
-    Object.entries(dayProducts).forEach(([pidStr, p]) => {
-      const pid = Number(pidStr);
-      const holding = holdings.find((h: any) => h.product_id === pid || h.products?.id === pid);
-      const meta = holding?.products;
-      if (!meta) return;
-      if (bankFilter !== "全部" && meta.bank !== bankFilter) return;
-      if (p > 0) pos += p;
-      if (p < 0) neg += p;
-    });
-    return { pos, neg };
-  };
-
-  // ========== 当前进入的单产品，其整月正负收益 ==========
-  const selectedProductPosNeg = useMemo(() => {
-    if (selectedProduct == null) return { pos: 0, neg: 0 };
-    let pos = 0;
-    let neg = 0;
-    Object.values(productDayMap).forEach(map => {
-      const p = map[selectedProduct];
-      if (p != null) {
-        if (p > 0) pos += p;
-        if (p < 0) neg += p;
-      }
-    });
-    return { pos, neg };
-  }, [selectedProduct, productDayMap]);
 
   return (
     <>
@@ -143,7 +107,6 @@ export default function CalendarList({
                   const info = getBankInfo(row.bank);
                   const zeroRatio = row.days > 0 ? row.zeroDays / row.days : 0;
                   const zeroColor = zeroRatio >= 0.5 ? "text-amber-500" : "text-slate-400";
-                  // 全局排名（用于显示左侧的 1,2,3 金银铜）
                   const globalIndex = (currentPage - 1) * ITEMS_PER_PAGE + i;
 
                   return (
@@ -181,7 +144,6 @@ export default function CalendarList({
               </div>
             )}
 
-            {/* ★ 底部翻页器设计 */}
             {totalPages > 1 && (
               <div className="flex items-center justify-between px-5 py-3 border-t border-slate-100 bg-slate-50/30">
                 <button
@@ -221,12 +183,14 @@ export default function CalendarList({
               </div>
               
               <div className="flex items-center gap-3 flex-shrink-0">
-                <div className={`font-mono font-bold text-[18px] tabular ${(isProductDetailMode ? selectedProductDayProfit : (Object.values(productDayMap[selectedDate] || {}).reduce((a: any, b: any) => a + b, 0))) > 0 ? "text-rose-500" : (isProductDetailMode ? selectedProductDayProfit : (Object.values(productDayMap[selectedDate] || {}).reduce((a: any, b: any) => a + b, 0))) < 0 ? "text-emerald-500" : "text-slate-400"}`}>
-                  {fmtProfit(isProductDetailMode ? selectedProductDayProfit : (Object.values(productDayMap[selectedDate] || {}).reduce((a: any, b: any) => a + b, 0)))}
+                <div className={`font-mono font-bold text-[18px] tabular ${(isProductDetailMode ? selectedProductDayProfit : dayMap[selectedDate]) > 0 ? "text-rose-500" : (isProductDetailMode ? selectedProductDayProfit : dayMap[selectedDate]) < 0 ? "text-emerald-500" : "text-slate-400"}`}>
+                  {fmtProfit(isProductDetailMode ? selectedProductDayProfit : (dayMap[selectedDate] || 0))}
                 </div>
                 {(() => {
-                  const { pos, neg } = calcDayPosNeg(selectedDate);
-                  if (isProductDetailMode || (pos === 0 && neg === 0)) return null;
+                  if (isProductDetailMode) return null;
+                  const pos = posDayMap[selectedDate] || 0;
+                  const neg = negDayMap[selectedDate] || 0;
+                  if (pos === 0 && neg === 0) return null;
                   return (
                     <div className="flex items-center gap-2 bg-white/60 px-2.5 py-1 rounded-md border border-slate-200/60">
                       <span className="text-[11px] font-mono font-medium text-red-500">{privacy ? "••" : `+${pos.toFixed(0)}`}</span>
@@ -274,23 +238,7 @@ export default function CalendarList({
                   <div className="text-[13px] font-semibold text-slate-900 truncate">{selectedProductMeta.name}</div>
                   <div className="text-[10px] text-slate-400 mt-0.5 truncate">{selectedProductMeta.bank} · 本月 {dailyList.length} 天</div>
                 </div>
-                
-                {/* ★ 单产品详情头部：加上整月正负拆解 */}
-                <div className="flex items-center gap-3 flex-shrink-0">
-                  <div className={`font-mono font-bold text-[16px] tabular ${displayTotalProfit > 0 ? "text-rose-500" : displayTotalProfit < 0 ? "text-emerald-500" : "text-slate-400"}`}>
-                    {fmtProfit(displayTotalProfit)}
-                  </div>
-                  {(selectedProductPosNeg.pos > 0 || selectedProductPosNeg.neg < 0) && (
-                    <div className="flex items-center gap-2 bg-white/60 px-2.5 py-1 rounded-md border border-slate-200/60">
-                      <span className="text-[11px] font-mono font-medium text-red-500">
-                        {privacy ? "••" : `+${selectedProductPosNeg.pos.toFixed(0)}`}
-                      </span>
-                      <span className="text-[11px] font-mono font-medium text-green-500">
-                        {privacy ? "••" : selectedProductPosNeg.neg.toFixed(0)}
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <div className={`font-mono font-bold text-[16px] tabular flex-shrink-0 ${displayTotalProfit > 0 ? "text-rose-500" : displayTotalProfit < 0 ? "text-emerald-500" : "text-slate-400"}`}>{fmtProfit(displayTotalProfit)}</div>
               </div>
             ) : (
               <div className="px-5 py-4 border-b divider flex items-center justify-between">
@@ -308,7 +256,8 @@ export default function CalendarList({
               ) : (
                 dailyList.map((row) => {
                   const profit = row.profit;
-                  const { pos, neg } = calcDayPosNeg(row.date);
+                  const pos = row.pos || 0;
+                  const neg = row.neg || 0;
                   
                   return (
                     <button key={row.date} onClick={() => setSelectedDate(row.date)} className="w-full flex items-center justify-between px-5 py-3 hover:bg-slate-50 border-b divider last:border-b-0 transition-colors text-left">

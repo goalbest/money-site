@@ -191,19 +191,61 @@ export default function HomePage() {
     const d = new Date();
     const monthStart = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 
-    holdings.forEach(h => {
+    // ★ 修复：顶部收益计算也要遍历所有清仓产品，并且用回放算法算月收益
+    allHoldings.forEach(h => {
       const p = h.products; if (!p) return;
-      const shares = Number(h.shares || 0); const hold = getHoldingMarketValue(h); const purchase = Number(h.purchase_amount || 0);
-      if (purchase > 0) totalProfitCumulative += (hold - purchase);
+      
+      // 如果上个月就清仓了，不影响本月的收益
+      if (h.status === "closed" && h.closed_at && h.closed_at < monthStart) return;
+
+      const hold = getHoldingMarketValue(h); 
+      const purchase = Number(h.purchase_amount || 0);
+      if (h.status === "active" && purchase > 0) totalProfitCumulative += (hold - purchase);
       
       const navs = navHistory[p.id] || [];
-      if (navs.length >= 2) {
-        if (p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
-          totalProfitToday += shares * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
+      if (navs.length < 2) return;
+
+      // 计算今日收益 (只有 active 的产品才有今日收益)
+      if (h.status === "active" && p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
+        totalProfitToday += Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
+      }
+
+      // 计算本月收益（推演份额，包含清仓产品）
+      let impliedInitialShares = Number(h.shares || 0);
+      if (h.status === "closed" && impliedInitialShares === 0 && h.purchase_amount) {
+        impliedInitialShares = Number(h.purchase_amount) / (Number(p.unit_nav) || 1); 
+      }
+
+      const pTxs = transactions.filter((t: any) => t.product_id === p.id).sort((a: any, b: any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
+      let hasBuyTx = false;
+      pTxs.forEach((tx: any) => {
+        if (tx.type === "buy") { hasBuyTx = true; impliedInitialShares -= Number(tx.shares); }
+        else if (tx.type === "sell" || tx.type === "close") { impliedInitialShares += Number(tx.shares); }
+      });
+
+      let finalTxs = [...pTxs];
+      if (!hasBuyTx && impliedInitialShares > 0 && h.hold_date) {
+        finalTxs.unshift({ type: "buy", shares: impliedInitialShares, trade_date: h.hold_date });
+      }
+
+      let curShares = 0;
+      let txIdx = 0;
+      const sharesByDate: Record<string, number> = {};
+
+      navs.forEach((n) => {
+        while (txIdx < finalTxs.length && finalTxs[txIdx].trade_date <= n.date) {
+          if (finalTxs[txIdx].type === "buy") curShares += Number(finalTxs[txIdx].shares);
+          else if (finalTxs[txIdx].type === "sell" || finalTxs[txIdx].type === "close") curShares -= Number(finalTxs[txIdx].shares);
+          txIdx++;
         }
-        for (let i = 1; i < navs.length; i++) { 
-          if (navs[i].date >= monthStart) {
-            monthProfit += shares * (navs[i].nav - navs[i - 1].nav); 
+        sharesByDate[n.date] = curShares;
+      });
+
+      for (let i = 1; i < navs.length; i++) { 
+        if (navs[i].date >= monthStart) {
+          const prevShares = sharesByDate[navs[i-1].date] || 0;
+          if (prevShares > 0) {
+            monthProfit += prevShares * (navs[i].nav - navs[i - 1].nav);
           }
         }
       }
@@ -216,7 +258,7 @@ export default function HomePage() {
       monthAnnual: totalHolding > 0 && d.getDate() > 0 ? (monthProfit / totalHolding) * (365 / d.getDate()) * 100 : 0,
       latestNavDateStr
     };
-  }, [holdings, navHistory]);
+  }, [holdings, navHistory, allHoldings, transactions]);
 
   return (
     <div className="min-h-screen pb-24 bg-slate-50">
@@ -284,12 +326,10 @@ export default function HomePage() {
                 onTouchStart={handleCalendarTouchStart}
                 onTouchEnd={handleCalendarTouchEnd}
               >
-                {/* ★ 核心修复：补上了 transactions 传入，并传入了 expectedTotalProfit 进行平滑对齐 */}
                 <CalendarView 
                   allHoldings={allHoldings} 
                   navHistory={navHistory} 
                   transactions={transactions}
-                  expectedTotalProfit={globalStats.monthProfit}
                 />
               </div>
             )}

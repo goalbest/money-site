@@ -88,6 +88,61 @@ export default function AllView({
 
   const holdings = useMemo(() => allHoldings.filter((h: any) => h.status === "active"), [allHoldings]);
 
+  // ★ 核心修复：提取共用的排序计算函数，保证和卡片上显示的数值一致
+  const calcToday = (h: any) => {
+    const p = h.products;
+    if (!p) return 0;
+    if (h.hold_date && p.nav_date < h.hold_date) return 0;
+    const navs = navHistory[p.id] || [];
+    if (navs.length < 2) return 0;
+    return Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
+  };
+
+  const calcWanfen = (h: any) => {
+    const p = h.products;
+    if (!p) return 0;
+    const navs = navHistory[p.id] || [];
+    if (navs.length < 2) return 0;
+    return (navs[navs.length - 1].nav - navs[navs.length - 2].nav) * 10000;
+  };
+
+  const calcAnnual = (h: any) => {
+    const p = h.products;
+    if (!p) return 0;
+    const navs = navHistory[p.id] || [];
+    if (navs.length < 2) return 0;
+    const sorted = [...navs].sort((x, y) => new Date(x.date).getTime() - new Date(y.date).getTime());
+    const latest = sorted[sorted.length - 1];
+    
+    let days = 30;
+    if (annualPeriod === "7d") days = 7;
+    else if (annualPeriod === "14d") days = 14;
+    else if (annualPeriod === "1m") days = 30;
+    else if (annualPeriod === "3m") days = 90;
+    else if (annualPeriod === "6m") days = 180;
+    else if (annualPeriod === "1y") days = 365;
+    else days = 99999;
+
+    const latestTime = new Date(latest.date).getTime();
+    const targetTime = latestTime - days * 86400000;
+    
+    let startNav = sorted[0].nav;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (new Date(sorted[i].date).getTime() <= targetTime) {
+        startNav = sorted[i].nav;
+        break;
+      }
+    }
+    
+    const actualDays = Math.max(1, Math.floor((latestTime - new Date(sorted[0].date).getTime()) / 86400000));
+    const realDays = days === 99999 ? actualDays : Math.min(days, actualDays);
+    
+    if (startNav > 0 && realDays > 0) {
+      return ((latest.nav - startNav) / startNav) * (365 / realDays) * 100;
+    }
+    return 0;
+  };
+
   const getRealSellDate = (productId: number) => {
     const txs = transactions.filter((t: any) => t.product_id === productId && (t.type === "sell" || t.type === "close"));
     if (txs.length > 0) {
@@ -108,29 +163,11 @@ export default function AllView({
       } else if (sortKey === "days") {
         diff = new Date(b.hold_date || 0).getTime() - new Date(a.hold_date || 0).getTime();
       } else if (sortKey === "today") {
-        const calcToday = (h: any) => {
-          const navs = navHistory[h.products?.id] || [];
-          if (navs.length < 2 || h.products?.nav_date !== globalStats.latestNavDateStr) return 0;
-          if (h.hold_date && h.products?.nav_date < h.hold_date) return 0;
-          return Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
-        };
         diff = calcToday(b) - calcToday(a);
       } else if (sortKey === "wanfen") {
-        const calcWanfen = (h: any) => {
-          const navs = navHistory[h.products?.id] || [];
-          if (navs.length < 2) return 0;
-          return (navs[navs.length - 1].nav - navs[navs.length - 2].nav) * 10000;
-        };
         diff = calcWanfen(b) - calcWanfen(a);
       } else if (sortKey === "annual") {
-        const navsA = navHistory[a.products?.id] || []; const navsB = navHistory[b.products?.id] || [];
-        const calc = (navs: any[]) => {
-          if (!navs || navs.length < 2) return 0;
-          const sorted = [...navs].sort((x, y) => new Date(x.date).getTime() - new Date(y.date).getTime());
-          const latest = sorted[sorted.length-1]; const prev = sorted[sorted.length-2];
-          return ((latest.nav - prev.nav) / prev.nav) * 100;
-        };
-        diff = calc(navsB) - calc(navsA);
+        diff = calcAnnual(b) - calcAnnual(a);
       }
       return sortDesc ? diff : -diff;
     });
@@ -153,7 +190,7 @@ export default function AllView({
         totalCount: items.length, total, percent, totalPages, currentPage
       };
     }).sort((a, b) => b.total - a.total);
-  }, [holdings, statusFilter, sortKey, sortDesc, navHistory, pageMap, globalStats.totalHolding, globalStats.latestNavDateStr]);
+  }, [holdings, statusFilter, sortKey, sortDesc, navHistory, pageMap, globalStats.totalHolding, annualPeriod]);
 
   const getClosedTotalAnnualized = (h: any) => {
     const productTxs = transactions.filter((t: any) => t.product_id === h.product_id).sort((a:any,b:any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
@@ -224,30 +261,21 @@ export default function AllView({
         const dateB = getRealSellDate(b.product_id);
         diff = new Date(dateB || b.closed_at || 0).getTime() - new Date(dateA || a.closed_at || 0).getTime();
       } else if (sortKey === "today") {
-        const calcToday = (h: any) => {
-          const navs = navHistory[h.products?.id] || [];
-          if (navs.length < 2 || h.products?.nav_date !== globalStats.latestNavDateStr) return 0;
-          if (h.hold_date && h.products?.nav_date < h.hold_date) return 0;
-          return Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
-        };
-        diff = calcToday(b) - calcToday(a);
+        diff = calcToday(b.holding_info || b) - calcToday(a.holding_info || a);
       } else if (sortKey === "wanfen") {
-        const navsA = navHistory[a.product_id] || []; const navsB = navHistory[b.product_id] || [];
-        const wA = navsA.length >= 2 ? (navsA[navsA.length - 1].nav - navsA[navsA.length - 2].nav) * 10000 : 0;
-        const wB = navsB.length >= 2 ? (navsB[navsB.length - 1].nav - navsB[navsB.length - 2].nav) * 10000 : 0;
-        diff = wB - wA;
+        diff = calcWanfen(b.holding_info || b) - calcWanfen(a.holding_info || a);
       } else if (sortKey === "annual") {
         if (statusFilter === "closed") {
           diff = getClosedTotalAnnualized(b) - getClosedTotalAnnualized(a);
         } else {
-          diff = Number(b.products.annualized_1m || 0) - Number(a.products.annualized_1m || 0);
+          diff = calcAnnual(b.holding_info || b) - calcAnnual(a.holding_info || a);
         }
       } else if (sortKey === "new") {
         diff = b.product_id - a.product_id;
       }
       return sortDesc ? diff : -diff;
     });
-  }, [allHoldings, allProducts, statusFilter, sortKey, sortDesc, navHistory, watchList, globalStats.latestNavDateStr, transactions]);
+  }, [allHoldings, allProducts, statusFilter, sortKey, sortDesc, navHistory, watchList, annualPeriod]);
 
   const currentSorts = statusFilter === "hold" ? HOLD_SORTS : statusFilter === "closed" ? CLOSED_SORTS : LIB_SORTS;
   const activeSubTabIndex = STATUS_TABS.findIndex(t => t.key === statusFilter);
@@ -268,14 +296,11 @@ export default function AllView({
     const dy = touchStartRef.current.y - endY;
     touchStartRef.current = null;
 
-    // 横向滑动阈值，且横向大于纵向（防止误触上下滚动）
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (dx > 0) {
-        // 向左滑，切下一个
         if (activeSubTabIndex < STATUS_TABS.length - 1) setStatusFilter(STATUS_TABS[activeSubTabIndex + 1].key);
         else if (onSwipeLeft) onSwipeLeft();
       } else if (dx < 0) {
-        // 向右滑，切上一个
         if (activeSubTabIndex > 0) setStatusFilter(STATUS_TABS[activeSubTabIndex - 1].key);
       }
     }
@@ -284,7 +309,6 @@ export default function AllView({
   if (!mounted) return <div className="min-h-[200px] flex items-center justify-center text-slate-400 text-sm animate-pulse">加载中...</div>;
 
   return (
-    // ★ 核心修复：给最外层加上 min-h-[75vh]，强制撑开高度，让下方空白区域也能响应滑动
     <div className="animate-fade-in space-y-4 min-h-[75vh]" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
       <div className="relative flex bg-slate-100/60 p-1 rounded-full mb-4 shadow-sm border border-slate-200/50 overflow-hidden">
         <div className="absolute top-1 bottom-1 bg-white rounded-full shadow-sm transition-transform duration-300 ease-out" 
