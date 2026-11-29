@@ -11,19 +11,23 @@ export default function DepositTab({
   const [depositPage, setDepositPage] = useState(1);
   const pressTimer = useRef<NodeJS.Timeout | null>(null);
 
-  const [syncFund, setSyncFund] = useState(() => {
-    if (typeof window !== "undefined") return localStorage.getItem("sync_fund_ledger") === "true";
-    return false;
-  });
-  const [syncStock, setSyncStock] = useState(() => {
-    if (typeof window !== "undefined") return localStorage.getItem("sync_stock_ledger") === "true";
-    return false;
+  // ★ 核心改造：全局动态同步状态字典
+  const [syncConfig, setSyncConfig] = useState<Record<string, boolean>>(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("ledger_sync_config");
+      if (saved) return JSON.parse(saved);
+    }
+    // 默认基金、股票、理财开启同步
+    return { "理财": true, "基金": true, "股票": true };
   });
 
   useEffect(() => {
-    localStorage.setItem("sync_fund_ledger", String(syncFund));
-    localStorage.setItem("sync_stock_ledger", String(syncStock));
-  }, [syncFund, syncStock]);
+    localStorage.setItem("ledger_sync_config", JSON.stringify(syncConfig));
+  }, [syncConfig]);
+
+  const toggleSync = (key: string) => {
+    setSyncConfig(prev => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const PAGE_SIZE = 20;
 
@@ -52,7 +56,6 @@ export default function DepositTab({
 
     const calculated = ascMonths.map((m) => {
       const flow = transactions.filter((t: any) => t.trade_date.startsWith(m));
-      // 保持使用 Math.abs，防止出现负数累加
       const income = flow.filter((t: any) => t.type === "转入").reduce((s: any, t: any) => s + Math.abs(Number(t.amount)), 0);
       const expense = flow.filter((t: any) => t.type === "转出").reduce((s: any, t: any) => s + Math.abs(Number(t.amount)), 0);
       
@@ -89,22 +92,26 @@ export default function DepositTab({
         if (t.trade_date > snapDate) {
           const acc = t.account || "余额";
           if (baseDist[acc] === undefined) baseDist[acc] = 0; 
-          // 计算余额分布时严格使用绝对值
           if (t.type === "转入") baseDist[acc] += Math.abs(Number(t.amount));
           else baseDist[acc] -= Math.abs(Number(t.amount));
         }
       });
     }
     
-    if (syncFund && fundStats) baseDist["基金"] = fundStats.fundValue;
-    else baseDist["基金"] = baseDist["基金"] || 0;
+    // ★ 核心改造：按同步开关覆盖数据
+    Object.keys(baseDist).forEach(key => {
+      if (syncConfig[key]) {
+        if (key === "基金" && fundStats) baseDist[key] = fundStats.fundValue;
+        if (key === "股票" && fundStats) baseDist[key] = fundStats.stockValue;
+        if (key === "理财") baseDist[key] = realWealthAmount || 0;
+      }
+    });
 
-    if (syncStock && fundStats) baseDist["股票"] = fundStats.stockValue;
-    else baseDist["股票"] = baseDist["股票"] || 0;
+    // 兜底确保理财一定有
+    if (baseDist["理财"] === undefined) baseDist["理财"] = realWealthAmount || 0;
 
-    baseDist["理财"] = realWealthAmount || 0;
     return baseDist;
-  }, [latestSnapshot, realWealthAmount, transactions, syncFund, syncStock, fundStats]);
+  }, [latestSnapshot, realWealthAmount, transactions, syncConfig, fundStats]);
 
   const currentTotalAssets = useMemo(() => {
     let sum = 0;
@@ -190,23 +197,21 @@ export default function DepositTab({
                 <div className="col-span-2 text-[11px] text-white/60">暂无明细</div>
               ) : (
                 Object.entries(displayDist).map(([name, amount]) => {
-                  const isFund = name === "基金";
-                  const isStock = name === "股票";
+                  const isSynced = syncConfig[name];
                   return (
                     <div key={name} className="bg-white/10 rounded-xl p-3 flex flex-col justify-between border border-white/5 backdrop-blur-sm">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-[11px] text-white/70">{name}</span>
-                        {(isFund || isStock) && (
-                          <div 
-                            className="flex items-center gap-1 cursor-pointer z-20"
-                            onClick={(e) => { e.stopPropagation(); isFund ? setSyncFund(!syncFund) : setSyncStock(!syncStock); }}
-                          >
-                            <span className="text-[8px] text-white/60">{(isFund ? syncFund : syncStock) ? "同步" : "固定"}</span>
-                            <div className={`w-5 h-3 rounded-full p-0.5 transition-colors ${(isFund ? syncFund : syncStock) ? "bg-emerald-400" : "bg-white/20"}`}>
-                              <div className={`w-2 h-2 rounded-full bg-white transition-transform ${(isFund ? syncFund : syncStock) ? "translate-x-2" : "translate-x-0"}`} />
-                            </div>
+                        {/* ★ 所有账户都可以切换同步/固定 */}
+                        <div 
+                          className="flex items-center gap-1 cursor-pointer z-20"
+                          onClick={(e) => { e.stopPropagation(); toggleSync(name); }}
+                        >
+                          <span className="text-[8px] text-white/60">{isSynced ? "同步" : "固定"}</span>
+                          <div className={`w-5 h-3 rounded-full p-0.5 transition-colors ${isSynced ? "bg-emerald-400" : "bg-white/20"}`}>
+                            <div className={`w-2 h-2 rounded-full bg-white transition-transform ${isSynced ? "translate-x-2" : "translate-x-0"}`} />
                           </div>
-                        )}
+                        </div>
                       </div>
                       <span className="text-[15px] font-mono font-bold text-white">
                         ¥{(Number(amount) || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -282,7 +287,6 @@ export default function DepositTab({
                         <div className="text-[11px] text-slate-400 mt-0.5">{t.trade_date} · {isSnapshot ? "包含更新资产分布" : t.category}</div>
                       </div>
                     </div>
-                    {/* ★ 修复核心：加 Math.abs 强制取绝对值，防止 +- 号叠加 */}
                     <div className={`font-mono font-bold text-[15px] ${isSnapshot ? "text-slate-800" : isIncome ? "text-rose-500" : "text-emerald-600"}`}>
                       {isSnapshot ? `¥${Number(t.amount).toLocaleString()}` : `${isIncome ? "+" : "-"}${Math.abs(Number(t.amount)).toFixed(2)}`}
                     </div>

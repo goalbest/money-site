@@ -15,12 +15,6 @@ const AddModal = dynamic(() => import("./components/AddModal"), { ssr: false });
 
 const CACHE_KEY = "cache_home_data_v11";
 
-function daysAgoStr(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 type View = "calendar" | "all";
 
 export default function HomePage() {
@@ -184,46 +178,78 @@ export default function HomePage() {
   const globalStats = useMemo(() => {
     const totalHolding = holdings.reduce((s, h) => s + getHoldingMarketValue(h), 0);
     const totalInTransit = holdings.reduce((s, h) => s + Number(h.in_transit_amount || 0), 0);
+    
+    // 找出最新的净值日期
     const dates = holdings.map(h => h.products?.nav_date).filter(Boolean).sort();
     const latestNavDateStr = dates.length > 0 ? String(dates[dates.length - 1]) : "";
     
+    // ★ 修复 1：今天是周日，没有新净值更新，所以不能算今日收益
+    const todayStr = new Date().toISOString().split("T")[0];
+    const isTodayUpdated = latestNavDateStr === todayStr;
+
     let totalProfitToday = 0, totalProfitCumulative = 0, monthProfit = 0;
     const d = new Date();
     const monthStart = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 
-    // ★ 修复：顶部收益计算也要遍历所有清仓产品，并且用回放算法算月收益
+    // ★ 修复 2：预先按产品ID把流水归类，用于精确计算已清仓产品的真实盈亏
+    const txByProduct: Record<number, any[]> = {};
+    transactions.forEach((tx: any) => {
+      if (!txByProduct[tx.product_id]) txByProduct[tx.product_id] = [];
+      txByProduct[tx.product_id].push(tx);
+    });
+
     allHoldings.forEach(h => {
       const p = h.products; if (!p) return;
       
-      // 如果上个月就清仓了，不影响本月的收益
+      // 1. 累计收益计算
+      if (h.status === "active") {
+        // 活跃持仓 = 当前市值 - 累计买入本金
+        totalProfitCumulative += (getHoldingMarketValue(h) - Number(h.purchase_amount || 0));
+      } else if (h.status === "closed") {
+        // 已清仓产品：用流水算（卖出总金额 - 买入总金额）才是真实的已实现收益
+        const pTxs = txByProduct[p.id] || [];
+        let buyAmt = 0, sellAmt = 0;
+        pTxs.forEach(tx => {
+          if (tx.type === "buy") buyAmt += Number(tx.amount);
+          if (tx.type === "sell" || tx.type === "close") sellAmt += Number(tx.amount);
+        });
+
+        if (buyAmt > 0 || sellAmt > 0) {
+          totalProfitCumulative += (sellAmt - buyAmt);
+        } else {
+          // 兜底：没流水记录时，才用数据库里的字段
+          const closedAmt = Number(h.closed_amount || 0);
+          const purchase = Number(h.purchase_amount || 0);
+          if (closedAmt > 0 && purchase > 0) {
+            totalProfitCumulative += (closedAmt - purchase);
+          }
+        }
+      }
+
+      // 2. 今日收益计算（如果上个月清仓的就不算了）
       if (h.status === "closed" && h.closed_at && h.closed_at < monthStart) return;
 
-      const hold = getHoldingMarketValue(h); 
-      const purchase = Number(h.purchase_amount || 0);
-      if (h.status === "active" && purchase > 0) totalProfitCumulative += (hold - purchase);
-      
       const navs = navHistory[p.id] || [];
       if (navs.length < 2) return;
 
-      // 计算今日收益 (只有 active 的产品才有今日收益)
-      if (h.status === "active" && p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
+      if (h.status === "active" && isTodayUpdated && p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
         totalProfitToday += Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
       }
 
-      // 计算本月收益（推演份额，包含清仓产品）
+      // 3. 本月收益推演
       let impliedInitialShares = Number(h.shares || 0);
       if (h.status === "closed" && impliedInitialShares === 0 && h.purchase_amount) {
         impliedInitialShares = Number(h.purchase_amount) / (Number(p.unit_nav) || 1); 
       }
 
-      const pTxs = transactions.filter((t: any) => t.product_id === p.id).sort((a: any, b: any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
+      const pTxsSorted = (txByProduct[p.id] || []).sort((a: any, b: any) => new Date(a.trade_date).getTime() - new Date(b.trade_date).getTime());
       let hasBuyTx = false;
-      pTxs.forEach((tx: any) => {
+      pTxsSorted.forEach((tx: any) => {
         if (tx.type === "buy") { hasBuyTx = true; impliedInitialShares -= Number(tx.shares); }
         else if (tx.type === "sell" || tx.type === "close") { impliedInitialShares += Number(tx.shares); }
       });
 
-      let finalTxs = [...pTxs];
+      let finalTxs = [...pTxsSorted];
       if (!hasBuyTx && impliedInitialShares > 0 && h.hold_date) {
         finalTxs.unshift({ type: "buy", shares: impliedInitialShares, trade_date: h.hold_date });
       }

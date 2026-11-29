@@ -21,14 +21,12 @@ const RANGES: { key: Range; label: string; days: number }[] = [
   { key: "all", label: "全部", days: 99999 },
 ];
 
-// ★ 极致还原图一的图表组件
 function InteractiveChart({ data }: { data: { date: string, value: number }[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [hoverData, setHoverData] = useState<{ date: string, price: number } | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || data.length === 0) return;
-    
     const container = containerRef.current;
     container.innerHTML = ""; 
 
@@ -36,84 +34,46 @@ function InteractiveChart({ data }: { data: { date: string, value: number }[] })
     const color = isProfit ? "#f43f5e" : "#10b981";
 
     const chart = createChart(container, {
-      layout: { 
-        background: { type: ColorType.Solid, color: "transparent" }, 
-        textColor: "#94a3b8",
-        attributionLogo: false,
-      },
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#94a3b8", attributionLogo: false },
       grid: { vertLines: { visible: false }, horzLines: { visible: false } },
       width: container.clientWidth,
       height: 180,
-      // ★ 核心：彻底隐藏右侧价格轴和底部时间轴
       rightPriceScale: { visible: false },
       timeScale: { visible: false },
-      // ★ 核心：只保留垂直红色虚线，去掉所有横线
-      crosshair: { 
-        vertLine: { color: color, style: LineStyle.Dashed, labelVisible: false }, 
-        horzLine: { visible: false } 
-      },
+      crosshair: { vertLine: { color: color, style: LineStyle.Dashed, labelVisible: false }, horzLine: { visible: false } },
       handleScale: false,
       handleScroll: true,
     });
 
     const series = chart.addSeries(AreaSeries, {
-      lineColor: color,
-      topColor: `${color}30`,
-      bottomColor: `${color}00`,
-      lineWidth: 2.5,
-      crosshairMarkerVisible: true,
-      crosshairMarkerRadius: 4,
-      crosshairMarkerBorderColor: "#ffffff",
-      crosshairMarkerBackgroundColor: color,
+      lineColor: color, topColor: `${color}30`, bottomColor: `${color}00`, lineWidth: 2.5,
+      crosshairMarkerVisible: true, crosshairMarkerRadius: 4, crosshairMarkerBorderColor: "#ffffff", crosshairMarkerBackgroundColor: color,
     });
 
     series.setData(data.map(n => ({ time: n.date, value: n.value })));
     chart.timeScale().fitContent();
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param.time || !param.seriesData.size) {
-        setHoverData(null);
-        return;
-      }
+      if (!param.time || !param.seriesData.size) { setHoverData(null); return; }
       const price = param.seriesData.get(series)?.value;
-      if (price !== undefined) {
-        setHoverData({
-          date: param.time as string,
-          price: price
-        });
-      }
+      if (price !== undefined) setHoverData({ date: param.time as string, price });
     });
 
-    const handleResize = () => {
-      if (container) chart.applyOptions({ width: container.clientWidth });
-    };
+    const handleResize = () => { if (container) chart.applyOptions({ width: container.clientWidth }); };
     window.addEventListener("resize", handleResize);
 
-    return () => {
-      window.removeEventListener("resize", handleResize);
-      chart.remove();
-    };
+    return () => { window.removeEventListener("resize", handleResize); chart.remove(); };
   }, [data]); 
 
   return (
     <div className="relative w-full pt-10">
-      {/* ★ 顶部居中气泡，字体放大到 13px */}
       {hoverData && (
-        <div 
-          className="absolute z-10 bg-[#1e293b] text-white px-3.5 py-1.5 rounded-xl text-[13px] font-mono shadow-xl pointer-events-none flex gap-2 border border-slate-700/50"
-          style={{ 
-            left: "50%",
-            top: "0px",
-            transform: "translateX(-50%)"
-          }}
-        >
+        <div className="absolute z-10 bg-[#1e293b] text-white px-3.5 py-1.5 rounded-xl text-[13px] font-mono shadow-xl pointer-events-none flex gap-2 border border-slate-700/50" style={{ left: "50%", top: "0px", transform: "translateX(-50%)" }}>
           <span>{hoverData.date}</span>
           <span className="font-bold text-white">{hoverData.price.toFixed(4)}</span>
         </div>
       )}
       <div ref={containerRef} className="w-full h-[180px] relative cursor-crosshair" />
-      
-      {/* ★ 手动绘制底部两端的日期，完美还原图一 */}
       {data.length > 0 && (
         <div className="flex justify-between text-[11px] text-slate-400 font-mono mt-2 px-1">
           <span>{data[0].date.slice(5)}</span>
@@ -171,76 +131,60 @@ export default function ProductPage() {
     setMounted(true);
   }, []);
 
-  useEffect(() => {
-    if (!mounted || !productId) return;
-    
-    async function load() {
-      const userId = localStorage.getItem("user_id");
-
-      try {
-        let prod: any = null;
-        const { data: p1 } = await supabase.from("products").select("*").eq("id", productId).maybeSingle();
-        if (p1) prod = p1;
-        else {
-          const { data: hd } = await supabase.from("user_holdings").select("products(*)").eq("product_id", productId).limit(1).maybeSingle();
-          prod = hd?.products || null;
-        }
-
-        let navs: any[] = [];
-        if (prod) {
-          const { data } = await supabase
-            .from("nav_history").select("nav_date, unit_nav").eq("product_id", productId).order("nav_date", { ascending: true });
-          navs = data || [];
-        }
-
-        let hdData = null;
-        if (userId) {
-          const { data } = await supabase
-            .from("user_holdings")
-            .select("id, holding_amount, in_transit_amount, purchase_amount, shares, hold_date, status")
-            .eq("user_id", userId).eq("product_id", productId).in("status", ["active", "closed"]).order("id", { ascending: false }).limit(1).maybeSingle();
-          hdData = data;
-        }
-
-        setProduct(prod);
-        setNavList(navs);
-        setMyHolding(hdData);
-        setLoading(false);
-
-        if (prod) {
-          localStorage.setItem(CACHE_KEY, JSON.stringify({
-            product: prod,
-            navList: navs,
-            myHolding: hdData
-          }));
-        }
-      } catch (error) {
-        console.error("加载产品详情失败:", error);
-        setLoading(false);
+  const loadData = async () => {
+    if (!productId) return;
+    const userId = localStorage.getItem("user_id");
+    try {
+      let prod: any = null;
+      const { data: p1 } = await supabase.from("products").select("*").eq("id", productId).maybeSingle();
+      if (p1) prod = p1;
+      else {
+        const { data: hd } = await supabase.from("user_holdings").select("products(*)").eq("product_id", productId).limit(1).maybeSingle();
+        prod = hd?.products || null;
       }
+
+      let navs: any[] = [];
+      if (prod) {
+        const { data } = await supabase.from("nav_history").select("nav_date, unit_nav").eq("product_id", productId).order("nav_date", { ascending: true });
+        navs = data || [];
+      }
+
+      let hdData = null;
+      if (userId) {
+        const { data } = await supabase.from("user_holdings").select("id, holding_amount, in_transit_amount, purchase_amount, shares, hold_date, status").eq("user_id", userId).eq("product_id", productId).in("status", ["active", "closed"]).order("id", { ascending: false }).limit(1).maybeSingle();
+        hdData = data;
+      }
+
+      setProduct(prod);
+      setNavList(navs);
+      setMyHolding(hdData);
+      setLoading(false);
+
+      if (prod) {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ product: prod, navList: navs, myHolding: hdData }));
+      }
+    } catch (error) {
+      console.error("加载产品详情失败:", error);
+      setLoading(false);
     }
-    load();
-  }, [productId, mounted, CACHE_KEY]);
+  };
+
+  useEffect(() => {
+    if (mounted && productId) loadData();
+  }, [productId, mounted]);
 
   const chartData = useMemo(() => {
     if (navList.length === 0) return [];
-    
-    const rawData = navList
-      .filter(item => item.nav_date && item.unit_nav !== null && item.unit_nav !== undefined)
-      .map(item => ({ date: item.nav_date, value: Number(item.unit_nav) }))
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
+    const rawData = navList.filter(item => item.nav_date && item.unit_nav !== null && item.unit_nav !== undefined).map(item => ({ date: item.nav_date, value: Number(item.unit_nav) })).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     const uniqueMap = new Map();
     rawData.forEach(item => uniqueMap.set(item.date, item));
     const cleanData = Array.from(uniqueMap.values());
 
     const r = RANGES.find(r => r.key === range);
     if (!r || r.key === "all") return cleanData;
-    
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - r.days);
     const cutStr = cutoff.toISOString().split("T")[0];
-    
     const filtered = cleanData.filter(n => n.date >= cutStr);
     return filtered.length >= 2 ? filtered : cleanData.slice(-Math.max(2, r.days));
   }, [navList, range]);
@@ -289,6 +233,7 @@ export default function ProductPage() {
           </div>
         </div>
 
+        {/* 卡片与图表等...代码保持你原来的一致 */}
         <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 flex flex-col items-center justify-center pt-6 mb-4">
           {hasHolding ? (
             <div className="w-full flex flex-col items-center">
@@ -398,9 +343,28 @@ export default function ProductPage() {
         </div>
       </div>
 
-      <QuickBuyModal open={quickBuyOpen} productId={productId} productName={product.name} defaultNav={latestNav ?? undefined} existingHolding={hasHolding ? myHolding : null} onClose={() => setQuickBuyOpen(false)} onSuccess={() => { setQuickBuyOpen(false); window.location.reload(); }} />
-      <QuickSellModal open={quickSellOpen} holding={hasHolding ? myHolding : null} onClose={() => setQuickSellOpen(false)} onSuccess={() => { setQuickSellOpen(false); window.location.reload(); }} />
-      <EditHoldingModal open={editHoldingOpen} holding={myHolding} onClose={() => setEditHoldingOpen(false)} onSuccess={() => { setEditHoldingOpen(false); window.location.reload(); }} />
+      {/* ★ 核心：给弹窗传入 navList，并且把 onSuccess 里的 reload 换成 loadData() */}
+      <QuickBuyModal 
+        open={quickBuyOpen} 
+        productId={productId} 
+        productName={product.name} 
+        navList={navList} 
+        existingHolding={hasHolding ? myHolding : null} 
+        onClose={() => setQuickBuyOpen(false)} 
+        onSuccess={() => { setQuickBuyOpen(false); loadData(); }} 
+      />
+      
+      <QuickSellModal 
+        open={quickSellOpen} 
+        productId={productId}
+        productName={product.name}
+        holding={hasHolding ? myHolding : null} 
+        navList={navList}
+        onClose={() => setQuickSellOpen(false)} 
+        onSuccess={() => { setQuickSellOpen(false); loadData(); }} 
+      />
+      
+      <EditHoldingModal open={editHoldingOpen} holding={myHolding} onClose={() => setEditHoldingOpen(false)} onSuccess={() => { setEditHoldingOpen(false); loadData(); }} />
     </div>
   );
 }

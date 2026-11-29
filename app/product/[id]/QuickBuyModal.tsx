@@ -1,25 +1,32 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { supabase } from "../../../lib/supabase";
 
 export default function QuickBuyModal({
-  open, onClose, productId, productName, defaultNav, existingHolding, onSuccess
+  open, onClose, productId, productName, navList = [], existingHolding, onSuccess
 }: {
   open: boolean;
   onClose: () => void;
   productId: number;
   productName: string;
-  defaultNav?: number;
+  navList?: any[]; // ★ 接收净值历史
   existingHolding?: any;
   onSuccess: () => void;
 }) {
   const [amount, setAmount] = useState("");
   const [shares, setShares] = useState("");
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
+  const [currentNav, setCurrentNav] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const nav = defaultNav || 1;
+  // 排序后的净值列表
+  const sortedNavs = useMemo(() => {
+    if (!navList) return [];
+    return [...navList]
+      .filter(n => n.nav_date && n.unit_nav !== null)
+      .sort((a, b) => new Date(a.nav_date).getTime() - new Date(b.nav_date).getTime());
+  }, [navList]);
 
   useEffect(() => {
     if (open) {
@@ -28,51 +35,63 @@ export default function QuickBuyModal({
     }
   }, [open]);
 
-  // 金额和份额联动计算
+  // ★ 核心修复 1：监听日期，自动匹配当天（或之前最近一天）的净值
+  useEffect(() => {
+    if (!date || sortedNavs.length === 0) return;
+    
+    let matchedNav = 1;
+    for (let i = sortedNavs.length - 1; i >= 0; i--) {
+      if (sortedNavs[i].nav_date <= date) {
+        matchedNav = Number(sortedNavs[i].unit_nav);
+        break;
+      }
+    }
+    // 如果选的日期早于所有记录，用最早的净值
+    if (matchedNav === 1 && sortedNavs.length > 0 && date < sortedNavs[0].nav_date) {
+       matchedNav = Number(sortedNavs[0].unit_nav);
+    }
+
+    setCurrentNav(matchedNav);
+  }, [date, sortedNavs]);
+
+  // 金额与份额自动联动
   const handleAmountChange = (val: string) => {
     setAmount(val);
     const num = Number(val);
-    if (num > 0 && nav > 0) {
-      setShares((num / nav).toFixed(4));
-    } else {
-      setShares("");
-    }
+    setShares(num > 0 && currentNav > 0 ? (num / currentNav).toFixed(4) : "");
   };
 
   const handleSharesChange = (val: string) => {
     setShares(val);
     const num = Number(val);
-    if (num > 0 && nav > 0) {
-      setAmount((num * nav).toFixed(2));
-    } else {
-      setAmount("");
-    }
+    setAmount(num > 0 && currentNav > 0 ? (num * currentNav).toFixed(2) : "");
   };
 
   const handleSave = async () => {
-    if (!amount || !shares) { alert("请输入金额或份额"); return; }
+    if (!productId) return alert("产品信息异常，请刷新页面");
     const userId = localStorage.getItem("user_id");
-    if (!userId) return;
+    if (!userId) return alert("请先登录");
+    
+    const buyAmount = Number(amount);
+    const buyShares = Number(shares);
+    if (buyAmount <= 0 || buyShares <= 0) return alert("金额或份额无效");
 
     setIsSubmitting(true);
     try {
-      const buyAmount = Number(amount);
-      const buyShares = Number(shares);
-
-      // 1. 记录交易流水
+      // 1. 记录流水
       const { error: txErr } = await supabase.from("transactions").insert({
         user_id: userId,
         product_id: productId,
         type: "buy",
         amount: buyAmount,
         shares: buyShares,
-        price: nav,
+        price: currentNav, // 使用匹配的净值
         trade_date: date,
         note: "加仓"
       });
-      if (txErr) throw txErr;
+      if (txErr) throw new Error(txErr.message);
 
-      // 2. 更新或插入持仓表
+      // 2. 更新持仓
       const { data: current } = await supabase
         .from("user_holdings")
         .select("*")
@@ -81,7 +100,6 @@ export default function QuickBuyModal({
         .maybeSingle();
 
       if (current) {
-        // 已有持仓，累加
         await supabase.from("user_holdings").update({
           shares: Number(current.shares || 0) + buyShares,
           purchase_amount: Number(current.purchase_amount || 0) + buyAmount,
@@ -89,7 +107,6 @@ export default function QuickBuyModal({
           status: "active"
         }).eq("id", current.id);
       } else {
-        // 首次买入
         await supabase.from("user_holdings").insert({
           user_id: userId,
           product_id: productId,
@@ -135,7 +152,7 @@ export default function QuickBuyModal({
             <div>
               <label className="block text-[11px] text-slate-500 mb-1.5">成交净值</label>
               <div className="w-full px-3 py-2.5 text-[15px] font-mono text-slate-500 rounded-xl bg-slate-100 border-none">
-                {nav.toFixed(4)}
+                {currentNav.toFixed(4)}
               </div>
             </div>
             <div>
