@@ -1,10 +1,10 @@
 name: Pending Holdings Update
 
 "on":
-  schedule:
-    # 每天 4 次：北京时间 8:00 / 12:00 / 16:00 / 20:00
-    - cron: '0 0,4,8,12 * * *'
-  workflow_dispatch:
+  # schedule:
+  #   # 每天 4 次：北京时间 8:00 / 12:00 / 16:00 / 20:00
+  #   - cron: '0 0,4,8,12 * * *'
+  workflow_dispatch:  # 保留这个，以后你想手动跑还可以在 GitHub 页面点按钮
 
 jobs:
   update:

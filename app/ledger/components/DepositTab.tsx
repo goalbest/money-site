@@ -11,13 +11,12 @@ export default function DepositTab({
   const [depositPage, setDepositPage] = useState(1);
   const pressTimer = useRef<NodeJS.Timeout | null>(null);
 
-  // ★ 核心改造：全局动态同步状态字典
+  // ★ 全局动态同步状态字典
   const [syncConfig, setSyncConfig] = useState<Record<string, boolean>>(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("ledger_sync_config");
       if (saved) return JSON.parse(saved);
     }
-    // 默认基金、股票、理财开启同步
     return { "理财": true, "基金": true, "股票": true };
   });
 
@@ -68,8 +67,11 @@ export default function DepositTab({
       let calcEndBalance = startBalance + income - expense;
       if (trueTotal !== null) calcEndBalance = trueTotal;
       
+      // ★ 核心修改：差额 = 月底总资产 - 月初总资产
       let diff = null;
-      if (trueTotal !== null) diff = trueTotal - (startBalance + income - expense);
+      if (trueTotal !== null) {
+        diff = trueTotal - startBalance;
+      }
 
       lastEndBalance = calcEndBalance;
       return { month: m, income, expense, startBalance, calcEndBalance, trueTotal, diff };
@@ -98,7 +100,7 @@ export default function DepositTab({
       });
     }
     
-    // ★ 核心改造：按同步开关覆盖数据
+    // 按同步开关覆盖数据
     Object.keys(baseDist).forEach(key => {
       if (syncConfig[key]) {
         if (key === "基金" && fundStats) baseDist[key] = fundStats.fundValue;
@@ -202,7 +204,6 @@ export default function DepositTab({
                     <div key={name} className="bg-white/10 rounded-xl p-3 flex flex-col justify-between border border-white/5 backdrop-blur-sm">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-[11px] text-white/70">{name}</span>
-                        {/* ★ 所有账户都可以切换同步/固定 */}
                         <div 
                           className="flex items-center gap-1 cursor-pointer z-20"
                           onClick={(e) => { e.stopPropagation(); toggleSync(name); }}

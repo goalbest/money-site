@@ -1,9 +1,9 @@
 name: PSBC Rules Update
 
 "on":
-  schedule:
-    - cron: '0 3 * * *'   # 每天 11:00 北京时间
-  workflow_dispatch:
+  # schedule:
+  #   - cron: '0 3 * * *'   # 每天 11:00 北京时间（已注释，停止自动运行）
+  workflow_dispatch:        # 保留这个，允许在 GitHub 页面手动点击运行
 
 jobs:
   update:

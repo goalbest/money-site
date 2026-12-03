@@ -2,7 +2,9 @@ name: Fund & Stock NAV Update
 
 on:
   schedule:
-    - cron: '0 14 * * *'
+    # 北京时间：15:00, 16:00, 20:00, 22:00 (周一至周五)
+    # 对应 UTC：07:00, 08:00, 12:00, 14:00
+    - cron: '0 7,8,14 * * 1-5'
   workflow_dispatch:
 
 jobs:

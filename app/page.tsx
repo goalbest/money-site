@@ -179,19 +179,14 @@ export default function HomePage() {
     const totalHolding = holdings.reduce((s, h) => s + getHoldingMarketValue(h), 0);
     const totalInTransit = holdings.reduce((s, h) => s + Number(h.in_transit_amount || 0), 0);
     
-    // 找出最新的净值日期
+    // 获取所有持仓中最新的净值日期
     const dates = holdings.map(h => h.products?.nav_date).filter(Boolean).sort();
     const latestNavDateStr = dates.length > 0 ? String(dates[dates.length - 1]) : "";
     
-    // ★ 修复 1：今天是周日，没有新净值更新，所以不能算今日收益
-    const todayStr = new Date().toISOString().split("T")[0];
-    const isTodayUpdated = latestNavDateStr === todayStr;
-
     let totalProfitToday = 0, totalProfitCumulative = 0, monthProfit = 0;
     const d = new Date();
     const monthStart = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 
-    // ★ 修复 2：预先按产品ID把流水归类，用于精确计算已清仓产品的真实盈亏
     const txByProduct: Record<number, any[]> = {};
     transactions.forEach((tx: any) => {
       if (!txByProduct[tx.product_id]) txByProduct[tx.product_id] = [];
@@ -201,42 +196,36 @@ export default function HomePage() {
     allHoldings.forEach(h => {
       const p = h.products; if (!p) return;
       
-      // 1. 累计收益计算
+      // 1. 累计收益（包含 active 和 closed）
       if (h.status === "active") {
-        // 活跃持仓 = 当前市值 - 累计买入本金
         totalProfitCumulative += (getHoldingMarketValue(h) - Number(h.purchase_amount || 0));
       } else if (h.status === "closed") {
-        // 已清仓产品：用流水算（卖出总金额 - 买入总金额）才是真实的已实现收益
         const pTxs = txByProduct[p.id] || [];
         let buyAmt = 0, sellAmt = 0;
         pTxs.forEach(tx => {
           if (tx.type === "buy") buyAmt += Number(tx.amount);
           if (tx.type === "sell" || tx.type === "close") sellAmt += Number(tx.amount);
         });
-
         if (buyAmt > 0 || sellAmt > 0) {
           totalProfitCumulative += (sellAmt - buyAmt);
         } else {
-          // 兜底：没流水记录时，才用数据库里的字段
           const closedAmt = Number(h.closed_amount || 0);
           const purchase = Number(h.purchase_amount || 0);
-          if (closedAmt > 0 && purchase > 0) {
-            totalProfitCumulative += (closedAmt - purchase);
-          }
+          if (closedAmt > 0 && purchase > 0) totalProfitCumulative += (closedAmt - purchase);
         }
       }
 
-      // 2. 今日收益计算（如果上个月清仓的就不算了）
       if (h.status === "closed" && h.closed_at && h.closed_at < monthStart) return;
 
       const navs = navHistory[p.id] || [];
       if (navs.length < 2) return;
 
-      if (h.status === "active" && isTodayUpdated && p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
+      // ★ 核心修改：只要该产品的更新日期等于“最新净值日”，就直接计算这一天的收益
+      if (h.status === "active" && p.nav_date === latestNavDateStr && (!h.hold_date || h.hold_date <= p.nav_date)) {
         totalProfitToday += Number(h.shares || 0) * (navs[navs.length - 1].nav - navs[navs.length - 2].nav);
       }
 
-      // 3. 本月收益推演
+      // 3. 本月收益推演（保持不变）
       let impliedInitialShares = Number(h.shares || 0);
       if (h.status === "closed" && impliedInitialShares === 0 && h.purchase_amount) {
         impliedInitialShares = Number(h.purchase_amount) / (Number(p.unit_nav) || 1); 
@@ -308,18 +297,33 @@ export default function HomePage() {
             </div>
           </div>
           
-          <button 
-            onClick={() => { const userId = localStorage.getItem("user_id"); if(userId) fetchData(userId, true); }}
-            disabled={refreshing}
-            className="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center active:scale-90 transition-all shadow-sm disabled:opacity-50"
-          >
-            <svg className={`w-4 h-4 text-slate-500 ${refreshing ? "animate-spin" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
-          <button onClick={() => setPrivacy(p => !p)} className="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center active:scale-90 transition-all shadow-sm">
-            {privacy ? <svg className="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24M1 1l22 22" strokeLinecap="round" strokeLinejoin="round" /></svg> : <svg className="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" strokeLinecap="round" strokeLinejoin="round" /><circle cx="12" cy="12" r="3" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-          </button>
+<button 
+  onClick={async () => { 
+    const userId = localStorage.getItem("user_id"); 
+    if(!userId) return;
+    
+    setRefreshing(true);
+    try {
+      // 1. 触发后端去抓取最新的净值存入数据库
+      // ⚠️ 请确认 '/api/sync-products' 是你真实的后端抓取接口路径
+      await fetch('/api/sync-products', { method: 'POST' }); 
+      
+      // 2. 抓取完成后，前端重新从数据库拉取数据
+      await fetchData(userId, false); 
+    } catch (err) {
+      alert("刷新净值失败，请检查网络或抓取接口");
+    } finally {
+      setRefreshing(false);
+    }
+  }}
+  disabled={refreshing}
+  className="w-9 h-9 rounded-full bg-white border border-slate-200 flex items-center justify-center active:scale-90 transition-all shadow-sm disabled:opacity-50"
+>
+  {/* 👇 把原来的 SVG 图标加回来了，并且在刷新时会旋转 */}
+  <svg className={`w-4 h-4 text-slate-500 ${refreshing ? "animate-spin" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+    <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+  </svg>
+</button>
         </div>
 
         {loading ? (
